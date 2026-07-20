@@ -165,16 +165,6 @@ SECTIONS
         PROVIDE(__stack_top = .);
     } > RAM
 
-    /* ---------------------------------------------------------------------
-     * Remove information from the standard libraries
-     * --------------------------------------------------------------------- */
-    /DISCARD/ :
-    {
-        libc.a(*)
-        libm.a(*)
-        libgcc.a(*)
-    }
-
     /* Check that heap + stack + BSS do not exceed available RAM */
     ASSERT(
         (_Min_Heap_Size + _Min_Stack_Size + _ebss - ORIGIN(RAM)) <= LENGTH(RAM),

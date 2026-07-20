@@ -100,6 +100,12 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len);
 /** Handle TX-complete event for the anchor. */
 void anchor_twr_tx_done_handler(void);
 
+/** Notify the tag FSM of an RX error/timeout — triggers recovery. */
+void tag_twr_error_handler(void);
+
+/** Notify the anchor FSM of an RX error/timeout — triggers recovery. */
+void anchor_twr_error_handler(void);
+
 /* ==========================================================================
  * Shared distance computation
  * ========================================================================== */

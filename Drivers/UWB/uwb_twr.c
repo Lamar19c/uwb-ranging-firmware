@@ -208,16 +208,11 @@ void tag_twr_process(void)
 
                 dwt_writetxdata(len, tx_buf, 0);
                 dwt_writetxfctrl(len, 0, false);
-                dwt_starttx(DWT_START_TX_IMMEDIATE);
+                if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
+                    tag_twr_error_handler();
+                }
 
                 led_flash(LED_UWB, 1, 50);
-            }
-
-            /* Advance to next anchor for the following round */
-            tag_curr_anchor++;
-            if (tag_curr_anchor >= ANCHOR_COUNT) {
-                tag_curr_anchor = 0;
-                led_flash(LED_FIX, 1, 200);   /* full lap complete */
             }
             break;
 
@@ -232,7 +227,9 @@ void tag_twr_process(void)
 
                 dwt_writetxdata(len, tx_buf, 0);
                 dwt_writetxfctrl(len, 0, false);
-                dwt_starttx(DWT_START_TX_IMMEDIATE);
+                if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
+                    tag_twr_error_handler();
+                }
 
                 led_flash(LED_UWB, 1, 50);
             }
@@ -270,7 +267,9 @@ void tag_twr_process(void)
                 dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
 
                 dwt_setdelayedtrxtime(tag_final_tx_predicted);
-                dwt_starttx(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED);
+                if (dwt_starttx(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED) != 0) {
+                    tag_twr_error_handler();
+                }
 
                 led_flash(LED_UWB, 1, 50);
             }
@@ -288,18 +287,25 @@ void tag_twr_process(void)
 
         case TWR_COMPUTE:
             {
+                /* tag_curr_anchor still points to the anchor we just ranged */
+                uint8_t anchor_num = tag_curr_anchor + 1;
                 float dist = twr_compute_distance(
                     tag_poll_tx_ts,  tag_resp_rx_ts, tag_final_tx_ts,
                     tag_poll_rx_ts,  tag_resp_tx_ts, tag_final_rx_ts);
 
-                uint8_t anchor_num = tag_curr_anchor + 1;
                 printf("$DIST,M1,S%d,%.2f\r\n", anchor_num, (dist >= 0.0f) ? dist : 0.0f);
 
                 led_flash(LED_UWB, 1, 50);
 
-                /* Back to idle for next anchor. */
+                /* Advance to next anchor, wrapping around */
+                tag_curr_anchor++;
+                if (tag_curr_anchor >= ANCHOR_COUNT) {
+                    tag_curr_anchor = 0;
+                    led_flash(LED_FIX, 1, 200);
+                }
+
                 tag_state = TWR_IDLE;
-                tag_last_state = TWR_COMPUTE;  /* force re-entry */
+                tag_last_state = TWR_COMPUTE;
             }
             break;
 
@@ -310,9 +316,15 @@ void tag_twr_process(void)
 
                 dwt_forcetrxoff();
 
-                /* Back to idle for next anchor. */
+                /* Advance to next anchor */
+                tag_curr_anchor++;
+                if (tag_curr_anchor >= ANCHOR_COUNT) {
+                    tag_curr_anchor = 0;
+                    led_flash(LED_FIX, 1, 200);
+                }
+
                 tag_state = TWR_IDLE;
-                tag_last_state = TWR_TIMEOUT;  /* force re-entry */
+                tag_last_state = TWR_TIMEOUT;
             }
             break;
 
@@ -350,6 +362,7 @@ void tag_twr_process(void)
 
 bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 {
+    if (!rx_buf || rx_len < FRAME_LEN_MIN) return false;
     uint8_t func = rx_buf[9];
 
     switch (tag_state) {
@@ -436,8 +449,9 @@ static uint32_t anc_poll_rx_ts  = 0;
 static uint32_t anc_resp_tx_ts  = 0;
 static uint32_t anc_final_rx_ts = 0;
 
-/* ---- RX watchdog tracking ---- */
+/* ---- RX watchdog & exchange state ---- */
 static uint32_t anc_rx_start_ms = 0;
+static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
 
 /* ==========================================================================
  * Anchor — initialisation
@@ -491,7 +505,9 @@ void anchor_twr_process(void)
                 dwt_writetxfctrl(FRAME_LEN_MIN, 0, false);
 
                 dwt_setdelayedtrxtime(tx_time);
-                dwt_starttx(DWT_START_TX_DELAYED);
+                if (dwt_starttx(DWT_START_TX_DELAYED) != 0) {
+                    anchor_twr_error_handler();
+                }
 
                 led_flash(LED_UWB, 1, 50);
             }
@@ -519,7 +535,9 @@ void anchor_twr_process(void)
                 dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
 
                 dwt_setdelayedtrxtime(tx_time);
-                dwt_starttx(DWT_START_TX_DELAYED);
+                if (dwt_starttx(DWT_START_TX_DELAYED) != 0) {
+                    anchor_twr_error_handler();
+                }
 
                 led_flash(LED_UWB, 1, 50);
             }
@@ -554,6 +572,7 @@ void anchor_twr_process(void)
 
 bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 {
+    if (!rx_buf || rx_len < FRAME_LEN_MIN) return false;
     uint8_t func = rx_buf[9];
 
     switch (anc_state) {
@@ -562,13 +581,16 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
         if (func == FC_POLL && validate_frame(rx_buf, rx_len, FC_POLL)) {
             anc_poll_rx_ts = dwt_readrxtimestamplo32();
             anc_state      = ANC_SEND_RESP;
-            anc_last_state = ANC_RX_WAIT;  /* force re-entry */
+            anc_last_state = ANC_RX_WAIT;
+            anc_expecting_final = true;  /* now ready to accept the Final */
             return true;
 
-        } else if (func == FC_FINAL && validate_frame(rx_buf, rx_len, FC_FINAL)) {
+        } else if (func == FC_FINAL && anc_expecting_final
+                   && validate_frame(rx_buf, rx_len, FC_FINAL)) {
             anc_final_rx_ts = dwt_readrxtimestamplo32();
             anc_state       = ANC_SEND_REPORT;
-            anc_last_state  = ANC_RX_WAIT;  /* force re-entry */
+            anc_last_state  = ANC_RX_WAIT;
+            anc_expecting_final = false;
             return true;
         }
         return false;
@@ -589,15 +611,34 @@ void anchor_twr_tx_done_handler(void)
     case ANC_SEND_RESP:
         anc_resp_tx_ts = dwt_readtxtimestamplo32();
         anc_state      = ANC_RX_WAIT;
-        anc_last_state = ANC_SEND_RESP;  /* force re-entry */
+        anc_last_state = ANC_SEND_RESP;
         break;
 
     case ANC_SEND_REPORT:
         anc_state      = ANC_RX_WAIT;
-        anc_last_state = ANC_SEND_REPORT;  /* force re-entry */
+        anc_last_state = ANC_SEND_REPORT;
         break;
 
     default:
         break;
     }
+}
+
+/* ==========================================================================
+ * Error handlers — called from uwb_radio_process_irq on RX error/timeout
+ * ========================================================================== */
+
+void tag_twr_error_handler(void)
+{
+    dwt_forcetrxoff();
+    tag_state      = TWR_TIMEOUT;
+    tag_last_state = TWR_WAIT_RESP;
+}
+
+void anchor_twr_error_handler(void)
+{
+    dwt_forcetrxoff();
+    anc_state            = ANC_RX_WAIT;
+    anc_last_state       = ANC_SEND_REPORT;
+    anc_expecting_final  = false;
 }

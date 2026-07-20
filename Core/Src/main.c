@@ -1,11 +1,11 @@
 /**
  * @file    main.c
- * @brief   Minimal main entry-point for STM32F103CBT6 UWB firmware.
+ * @brief   Entry-point for STM32F103CBT6 UWB firmware.
  *
- * Brings up the system clock (72 MHz from 8 MHz HSE), GPIO for the three
- * software-controllable LEDs, USART2 (PA2 TX / PA3 RX, 115200-8N1) for
- * debug printf, and SysTick.  Then enters the superloop that drives
- * led_tick() each iteration.
+ * Brings up: 72 MHz system clock (8 MHz HSE), SPI1 (DWM3000), I2C1 (EEPROM),
+ * USART2 (debug printf / $DIST), GPIO for LEDs + DWM control, EXTI0 for
+ * DWM3000 IRQ, and SysTick. Then enters the superloop driving LED ticks,
+ * UWB IRQ processing, and the role-specific (tag/anchor) main loop.
  */
 
 #include "main.h"
@@ -25,10 +25,15 @@ void anchor_main_loop(void);
 #endif
 
 /* ==========================================================================
- * Private variables
+ * Private variables — peripheral handles
  * ========================================================================== */
 
-UART_HandleTypeDef huart2;
+UART_HandleTypeDef  huart2;
+SPI_HandleTypeDef   hspi1;
+I2C_HandleTypeDef   hi2c1;
+
+/* DWM3000 IRQ flag — set by HAL_GPIO_EXTI_Callback, consumed in superloop */
+volatile bool uwb_irq_pending = false;
 
 /* ==========================================================================
  * Private function prototypes
@@ -37,6 +42,9 @@ UART_HandleTypeDef huart2;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_SPI1_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_EXTI0_Init(void);
 static void MX_SysTick_Init(void);
 
 /* ==========================================================================
@@ -47,8 +55,13 @@ int main(void)
 {
     HAL_Init();
     SystemClock_Config();
+
+    /* Peripheral initialisation — order matters for shared GPIO ports */
     MX_GPIO_Init();
+    MX_SPI1_Init();
+    MX_I2C1_Init();
     MX_USART2_UART_Init();
+    MX_EXTI0_Init();
     MX_SysTick_Init();
 
     led_init();
@@ -112,47 +125,117 @@ void SystemClock_Config(void)
 }
 
 /* ==========================================================================
- * GPIO: PB8 (LED_RUN), PB9 (LED_UWB), PB11 (LED_FIX)
+ * GPIO: LEDs (PB8/9/11), DWM_CS (PA4), DWM_RSTN (PB1, OD),
+ *       DWM_WAKEUP (PB10), DWM_IRQ (PB0, input, EXTI managed separately)
  * ========================================================================== */
 
 static void MX_GPIO_Init(void)
 {
+    __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
 
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
-    GPIO_InitStruct.Mode  = GPIO_MODE_OUTPUT_PP;
-    GPIO_InitStruct.Pull  = GPIO_NOPULL;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-    GPIO_InitStruct.Pin   = GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_11;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    GPIO_InitTypeDef g = {0};
 
-    /* All LEDs off at boot */
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_11,
-                      GPIO_PIN_RESET);
+    /* ── Port B: LEDs (PB8, PB9, PB11) ── */
+    g.Mode  = GPIO_MODE_OUTPUT_PP;
+    g.Pull  = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Pin   = GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_11;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_11, GPIO_PIN_RESET);
+
+    /* ── Port B: DWM_RSTN (PB1, open-drain, release = high) ── */
+    g.Mode  = GPIO_MODE_OUTPUT_OD;
+    g.Pull  = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Pin   = GPIO_PIN_1;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET);  /* released */
+
+    /* ── Port B: DWM_WAKEUP (PB10, push-pull, default low) ── */
+    g.Mode  = GPIO_MODE_OUTPUT_PP;
+    g.Pull  = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+    g.Pin   = GPIO_PIN_10;
+    HAL_GPIO_Init(GPIOB, &g);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
+
+    /* ── Port B: DWM_IRQ (PB0, input, EXTI0 in MX_EXTI0_Init) ── */
+    g.Mode  = GPIO_MODE_INPUT;
+    g.Pull  = GPIO_NOPULL;
+    g.Pin   = GPIO_PIN_0;
+    HAL_GPIO_Init(GPIOB, &g);
+
+    /* ── Port A: DWM_CS (PA4, push-pull, default high) ── */
+    g.Mode  = GPIO_MODE_OUTPUT_PP;
+    g.Pull  = GPIO_PULLUP;
+    g.Speed = GPIO_SPEED_FREQ_HIGH;
+    g.Pin   = GPIO_PIN_4;
+    HAL_GPIO_Init(GPIOA, &g);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, GPIO_PIN_SET);  /* CS inactive */
+}
+
+/* ==========================================================================
+ * SPI1: DWM3000 — Mode 0, 8-bit, MSB, 2.25 MHz, software NSS
+ * GPIO PA5=SCK, PA6=MISO, PA7=MOSI handled by HAL_SPI_MspInit in hal_msp.c
+ * ========================================================================== */
+
+static void MX_SPI1_Init(void)
+{
+    hspi1.Instance               = SPI1;
+    hspi1.Init.Mode              = SPI_MODE_MASTER;
+    hspi1.Init.Direction         = SPI_DIRECTION_2LINES;
+    hspi1.Init.DataSize          = SPI_DATASIZE_8BIT;
+    hspi1.Init.CLKPolarity       = SPI_POLARITY_LOW;
+    hspi1.Init.CLKPhase          = SPI_PHASE_1EDGE;
+    hspi1.Init.NSS               = SPI_NSS_SOFT;
+    hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_32;  /* 72/32 = 2.25 MHz */
+    hspi1.Init.FirstBit          = SPI_FIRSTBIT_MSB;
+    hspi1.Init.TIMode            = SPI_TIMODE_DISABLE;
+    hspi1.Init.CRCCalculation    = SPI_CRCCALCULATION_DISABLE;
+    hspi1.Init.CRCPolynomial     = 7;
+    HAL_SPI_Init(&hspi1);
+}
+
+/* ==========================================================================
+ * I2C1: EEPROM AT24C64 — 100 kHz standard, PB6=SCL, PB7=SDA
+ * GPIO handled by HAL_I2C_MspInit in hal_msp.c
+ * ========================================================================== */
+
+static void MX_I2C1_Init(void)
+{
+    hi2c1.Instance             = I2C1;
+    hi2c1.Init.ClockSpeed      = 100000;
+    hi2c1.Init.DutyCycle       = I2C_DUTYCYCLE_2;
+    hi2c1.Init.OwnAddress1     = 0;
+    hi2c1.Init.AddressingMode  = I2C_ADDRESSINGMODE_7BIT;
+    hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+    hi2c1.Init.OwnAddress2     = 0;
+    hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+    hi2c1.Init.NoStretchMode   = I2C_NOSTRETCH_DISABLE;
+    HAL_I2C_Init(&hi2c1);
+}
+
+/* ==========================================================================
+ * EXTI0: PB0 rising edge — DWM3000 IRQ
+ * ========================================================================== */
+
+static void MX_EXTI0_Init(void)
+{
+    /* EXTI line is configured in stm32f1xx_hal_msp.c via the AFIO_EXTICR
+     * register during HAL_GPIO_Init for PB0. Here we just enable/configure
+     * the interrupt in NVIC. */
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 }
 
 /* ==========================================================================
  * USART2: PA2 TX, PA3 RX, 115200-8N1
+ * GPIO handled by HAL_UART_MspInit in hal_msp.c
  * ========================================================================== */
 
 static void MX_USART2_UART_Init(void)
 {
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    __HAL_RCC_USART2_CLK_ENABLE();
-
-    /* PA2 = USART2 TX (alternate-function push-pull) */
-    GPIO_InitTypeDef GPIO_InitStruct = {0};
-    GPIO_InitStruct.Pin   = GPIO_PIN_2;
-    GPIO_InitStruct.Mode  = GPIO_MODE_AF_PP;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-    /* PA3 = USART2 RX (input floating) */
-    GPIO_InitStruct.Pin  = GPIO_PIN_3;
-    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
     huart2.Instance          = USART2;
     huart2.Init.BaudRate     = 115200;
     huart2.Init.WordLength   = UART_WORDLENGTH_8B;
@@ -174,7 +257,7 @@ static void MX_SysTick_Init(void)
 }
 
 /* ==========================================================================
- * Redirect printf to USART2 (newlib-nano compatible)
+ * Redirect printf to USART2 (newlib-nano _write)
  * ========================================================================== */
 
 int _write(int fd, char *ptr, int len)
@@ -185,17 +268,19 @@ int _write(int fd, char *ptr, int len)
 }
 
 /* ==========================================================================
- * Interrupt handlers
+ * Error handler
  * ========================================================================== */
-
-void SysTick_Handler(void)
-{
-    HAL_IncTick();
-}
 
 void Error_Handler(void)
 {
-    /* Disable interrupts and spin forever */
+    __disable_irq();
+    while (1) {
+    }
+}
+
+void assert_failed(uint8_t *file, uint32_t line)
+{
+    (void)file; (void)line;
     __disable_irq();
     while (1) {
     }

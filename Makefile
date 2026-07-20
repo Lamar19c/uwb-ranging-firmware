@@ -22,8 +22,8 @@ else ifeq ($(ANCHOR), y)
     TARGET_ELF = build/uwb_anchor.elf
     TARGET_BIN = build/uwb_anchor.bin
     TARGET_HEX = build/uwb_anchor.hex
-else
-    $(error Must specify TAG=y or ANCHOR=y)
+else ifneq ($(MAKECMDGOALS), clean)
+    $(error Must specify TAG=y or ANCHOR=y (or use 'make clean'))
 endif
 
 # --- Toolchain -------------------------------------------------------------
@@ -60,7 +60,12 @@ CFLAGS  += -Wall -Wextra -Og -g3
 CFLAGS  += -ffunction-sections -fdata-sections
 CFLAGS  += -fno-common -fmessage-length=0
 CFLAGS  += -std=gnu11
+CFLAGS  += -Wconversion -Wshadow -Wundef -Wcast-align
+CFLAGS  += -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS  += -MMD -MP -MF $(@:.o=.d)
+
+# Uncomment to build with stub Qorvo driver (no real RF):
+# C_DEFS += -DUWB_STUB_MODE
 
 # --- Assembler flags -------------------------------------------------------
 ASFLAGS  = $(CPUFLAGS) $(FPUFLAGS)
@@ -74,7 +79,7 @@ LDFLAGS  += -specs=nano.specs -specs=nosys.specs
 LDFLAGS  += -Wl,--gc-sections
 LDFLAGS  += -Wl,-Map=$(subst .elf,.map,$(TARGET_ELF))
 LDFLAGS  += -Wl,--print-memory-usage
-LDFLAGS  += -lm -lc
+LDFLAGS  += -Wl,--start-group -lc -lm -Wl,--end-group
 
 # --- Source files ----------------------------------------------------------
 
@@ -130,7 +135,7 @@ else
 endif
 
 # Startup
-STARTUP_SRC = Core/Src/startup_stm32f103xb.s
+STARTUP_SRC = Core/Src/startup_stm32f103c8tx.s
 
 # --- Collect all sources ---------------------------------------------------
 C_SOURCES  = $(CORE_SRC) $(HAL_SRC) $(APP_SRC) $(UWB_SRC) $(ROLE_SRC)

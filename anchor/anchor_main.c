@@ -8,6 +8,7 @@
 
 #include "../shared/shared_config.h"
 #include "../Application/led_manager.h"
+#include "../Application/config_store.h"
 #include "../Drivers/UWB/uwb_radio.h"
 #include "../Drivers/UWB/uwb_twr.h"
 #include "anchor_config.h"
@@ -20,6 +21,8 @@
 
 void anchor_main_init(void)
 {
+    device_config_t cfg;
+
     printf("Anchor: Starting...\r\n");
 
     if (!uwb_radio_init()) {
@@ -30,15 +33,21 @@ void anchor_main_init(void)
         }
     }
 
-    uwb_radio_configure_channel(UWB_CHANNEL);
-    uwb_radio_set_antenna_delay(TX_ANT_DLY_DEFAULT, RX_ANT_DLY_DEFAULT);
+    /* Load saved config or use defaults */
+    if (!config_load(&cfg)) {
+        config_set_defaults(&cfg, ROLE_ANCHOR, ANCHOR_ID);
+        printf("Config: using defaults\r\n");
+    }
+
+    uwb_radio_configure_channel(cfg.channel);
+    uwb_radio_set_antenna_delay(cfg.tx_ant_delay, cfg.rx_ant_delay);
     uwb_radio_enable_interrupts();
 
     anchor_twr_init();
 
     led_set_blink(LED_RUN, 1000, 1000);
 
-    printf("Anchor: Ready (ID=%d)\r\n", ANCHOR_ID);
+    printf("Anchor: Ready (ID=%d)\r\n", cfg.device_id);
 }
 
 void anchor_main_loop(void)

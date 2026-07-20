@@ -8,6 +8,7 @@
 #include "config_store.h"
 #include "main.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* ==========================================================================
@@ -143,38 +144,79 @@ static bool eeprom_write(uint16_t mem_addr, const uint8_t *data, uint16_t len)
 
 /**
  * Load device configuration from EEPROM.
- * Verifies magic number, version, and CRC32 integrity.
- * Returns false on any failure (leaves cfg unmodified on CRC/version error,
- * but the raw struct has already been populated from EEPROM read).
+ *
+ * Reads into a local temporary struct first, then validates all fields:
+ *   - EEPROM read success
+ *   - Magic number = CONFIG_MAGIC
+ *   - Version = CONFIG_VERSION
+ *   - CRC32 integrity
+ *   - role ∈ {0, 1}
+ *   - channel ∈ {5, 9}
+ *   - device_id ∈ [1, ANCHOR_COUNT]
+ *
+ * Only copies to the caller's cfg on full success, leaving it untouched
+ * on any failure. Prints the result on the debug console.
+ *
+ * @return true if a valid configuration was loaded, false otherwise.
  */
 bool config_load(device_config_t *cfg)
 {
+    device_config_t temp;
     uint32_t stored_crc, computed_crc;
 
-    if (!eeprom_read(0, (uint8_t *)cfg, sizeof(device_config_t))) {
+    /* 1. Read into local temp struct (never touch caller's data until validated) */
+    if (!eeprom_read(0, (uint8_t *)&temp, sizeof(device_config_t))) {
+        printf("Config: EEPROM read failed\r\n");
         return false;
     }
 
-    /* Verify magic */
-    if (cfg->magic != CONFIG_MAGIC) {
+    /* 2. Verify magic */
+    if (temp.magic != CONFIG_MAGIC) {
+        printf("Config: bad magic (0x%08lX)\r\n", (unsigned long)temp.magic);
         return false;
     }
 
-    /* Verify version */
-    if (cfg->version != CONFIG_VERSION) {
+    /* 3. Verify version */
+    if (temp.version != CONFIG_VERSION) {
+        printf("Config: version mismatch (%u != %u)\r\n",
+               (unsigned)temp.version, CONFIG_VERSION);
         return false;
     }
 
-    /* Verify CRC (compute over all fields except the crc32 field itself) */
-    stored_crc    = cfg->crc32;
-    cfg->crc32     = 0;
-    computed_crc   = crc32_compute((uint8_t *)cfg, sizeof(device_config_t));
-    cfg->crc32     = stored_crc;
+    /* 4. Verify CRC32 (compute over all fields except crc32 itself) */
+    stored_crc  = temp.crc32;
+    temp.crc32  = 0;
+    computed_crc = crc32_compute((uint8_t *)&temp, sizeof(device_config_t));
+    temp.crc32  = stored_crc;
 
     if (stored_crc != computed_crc) {
+        printf("Config: CRC mismatch (stored 0x%08lX, computed 0x%08lX)\r\n",
+               (unsigned long)stored_crc, (unsigned long)computed_crc);
         return false;
     }
 
+    /* 5. Validate field ranges */
+    if (temp.role != 0 && temp.role != 1) {
+        printf("Config: invalid role %u\r\n", (unsigned)temp.role);
+        return false;
+    }
+
+    if (temp.channel != 5 && temp.channel != 9) {
+        printf("Config: invalid channel %u\r\n", (unsigned)temp.channel);
+        return false;
+    }
+
+    if (temp.device_id < 1 || temp.device_id > ANCHOR_COUNT) {
+        printf("Config: invalid device_id %u (valid 1..%u)\r\n",
+               (unsigned)temp.device_id, ANCHOR_COUNT);
+        return false;
+    }
+
+    /* 6. All checks passed — copy to caller */
+    memcpy(cfg, &temp, sizeof(device_config_t));
+    printf("Config: loaded OK (role=%s, ch=%u, id=%u)\r\n",
+           temp.role == 0 ? "TAG" : "ANCHOR",
+           (unsigned)temp.channel, (unsigned)temp.device_id);
     return true;
 }
 

@@ -224,7 +224,11 @@ void uwb_radio_process_irq(void)
      * next event / frame.
      */
     if (status & (SYS_STATUS_ALL_RX_ERR | SYS_STATUS_ALL_RX_TO)) {
-        dwt_forcetrxoff();
+#ifdef TAG_MODE
+        tag_twr_error_handler();
+#else
+        anchor_twr_error_handler();
+#endif
         dwt_rxenable(DWT_START_RX_IMMEDIATE);
     }
 

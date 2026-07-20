@@ -99,7 +99,13 @@ typedef int64_t   int64;
 /* SYS_STATUS bit masks */
 #define SYS_STATUS_RXFCG_BIT_MASK   (1u << 0)   /**< RX frame good (FCS OK)       */
 #define SYS_STATUS_TXFRS_BIT_MASK   (1u << 7)   /**< TX frame sent                */
-#define SYS_STATUS_ALL_RX_ERR       (0x0001u)   /**< RX error summary mask        */
+/* Individual RX error bits */
+#define SYS_STATUS_RXSTO           (0x0002u)   /**< RX timeout                     */
+#define SYS_STATUS_RXFSL           (0x0004u)   /**< RX frame sync loss             */
+#define SYS_STATUS_ARFE            (0x0008u)   /**< Automatic frame filtering error*/
+#define SYS_STATUS_RXFCE           (0x0020u)   /**< RX frame check error           */
+
+#define SYS_STATUS_ALL_RX_ERR  (SYS_STATUS_RXFCE | SYS_STATUS_RXFSL | SYS_STATUS_RXSTO | SYS_STATUS_ARFE)  /**< RX error summary mask */
 #define SYS_STATUS_ALL_RX_TO        (0x2000u)   /**< RX timeout summary mask      */
 
 /* RX_FINFO bit masks */
@@ -109,33 +115,11 @@ typedef int64_t   int64;
  * Channel default configurations (stubs)
  * ========================================================================== */
 
-/** Default configuration for DWM3000 channel 5 (6.5 GHz, 850 kbps). */
-#define DWT_CH5_PRF64                                                                  \
-    {                                                                                  \
-        5,                 /* .chan           */                                       \
-        DWT_PRF_64M,       /* .prf            */                                       \
-        DWT_PLEN_128,      /* .txPreambLength */                                       \
-        DWT_PAC8,          /* .rxPAC          */                                       \
-        DWT_SFD_TX_STANDARD,  /* .txCode      */                                       \
-        DWT_SFD_RX_STANDARD,  /* .rxCode      */                                       \
-        DWT_BR_850K,       /* .dataRate       */                                       \
-        DWT_PHRMODE_STD,   /* .phrMode        */                                       \
-        129                 /* .sfdTO          */                                       \
-    }
+/** Default configuration for DWM3000 channel 5 (6.5 GHz). */
+#define DWT_CH5_PRF64  ((const dwt_config_t){5, DWT_PRF_64M, DWT_PLEN_128, DWT_PAC8, 9, 9, 1, DWT_PHRMODE_STD, 129})
 
-/** Default configuration for DWM3000 channel 9 (8 GHz, 850 kbps). */
-#define DWT_CH9_PRF64                                                                  \
-    {                                                                                  \
-        9,                 /* .chan           */                                       \
-        DWT_PRF_64M,       /* .prf            */                                       \
-        DWT_PLEN_128,      /* .txPreambLength */                                       \
-        DWT_PAC8,          /* .rxPAC          */                                       \
-        DWT_SFD_TX_STANDARD,  /* .txCode      */                                       \
-        DWT_SFD_RX_STANDARD,  /* .rxCode      */                                       \
-        DWT_BR_850K,       /* .dataRate       */                                       \
-        DWT_PHRMODE_STD,   /* .phrMode        */                                       \
-        129                 /* .sfdTO          */                                       \
-    }
+/** Default configuration for DWM3000 channel 9 (8 GHz). */
+#define DWT_CH9_PRF64  ((const dwt_config_t){9, DWT_PRF_64M, DWT_PLEN_128, DWT_PAC8, 9, 9, 1, DWT_PHRMODE_STD, 129})
 
 /* ==========================================================================
  * Struct: dwt_config_t

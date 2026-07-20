@@ -14,6 +14,15 @@ extern "C" {
 #endif
 
 #include "stm32f1xx_hal.h"
+#include "stm32f1xx_hal_cortex.h"
+#include "stm32f1xx_hal_gpio.h"
+#include "stm32f1xx_hal_dma.h"
+#include "stm32f1xx_hal_uart.h"
+#include "stm32f1xx_hal_spi.h"
+#include "stm32f1xx_hal_i2c.h"
+#include "stm32f1xx_hal_exti.h"
+#include "stm32f1xx_hal_rcc.h"
+#include "stm32f1xx_hal_flash.h"
 
 /* ==========================================================================
  * Peripheral handles (defined in main.c)

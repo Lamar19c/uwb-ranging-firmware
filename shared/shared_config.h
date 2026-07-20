@@ -21,38 +21,38 @@
  * ========================================================================== */
 
 #define DWM_CS_Port         GPIOA
-#define DWM_CS_Pin          GPIO_PIN4
+#define DWM_CS_Pin          GPIO_PIN_4
 
 #define DWM_IRQ_Port        GPIOB
-#define DWM_IRQ_Pin         GPIO_PIN0
+#define DWM_IRQ_Pin         GPIO_PIN_0
 
 #define DWM_RSTN_Port       GPIOB
-#define DWM_RSTN_Pin        GPIO_PIN1
+#define DWM_RSTN_Pin        GPIO_PIN_1
 
 #define DWM_WAKEUP_Port     GPIOB
-#define DWM_WAKEUP_Pin      GPIO_PIN10
+#define DWM_WAKEUP_Pin      GPIO_PIN_10
 
 /* SPI1 peripheral (PA5=SCK, PA6=MISO, PA7=MOSI) */
 #define DWM_SPI             SPI1
 #define DWM_SPI_SCK_Port    GPIOA
-#define DWM_SPI_SCK_Pin     GPIO_PIN5
+#define DWM_SPI_SCK_Pin     GPIO_PIN_5
 #define DWM_SPI_MISO_Port   GPIOA
-#define DWM_SPI_MISO_Pin    GPIO_PIN6
+#define DWM_SPI_MISO_Pin    GPIO_PIN_6
 #define DWM_SPI_MOSI_Port   GPIOA
-#define DWM_SPI_MOSI_Pin    GPIO_PIN7
+#define DWM_SPI_MOSI_Pin    GPIO_PIN_7
 
 /* ==========================================================================
  * Pin aliases - Status LEDs
  * ========================================================================== */
 
 #define LED_RUN_Port        GPIOB
-#define LED_RUN_Pin         GPIO_PIN8
+#define LED_RUN_Pin         GPIO_PIN_8
 
 #define LED_UWB_Port        GPIOB
-#define LED_UWB_Pin         GPIO_PIN9
+#define LED_UWB_Pin         GPIO_PIN_9
 
 #define LED_FIX_Port        GPIOB
-#define LED_FIX_Pin         GPIO_PIN11
+#define LED_FIX_Pin         GPIO_PIN_11
 
 /* ==========================================================================
  * Pin aliases - Debug / Console UARTs
@@ -68,9 +68,9 @@
 /* USART1: Flight controller NMEA (PA9=TX, PA10=RX), 115200 8N1 */
 #define USART_FC            USART1
 #define USART_FC_TX_Port    GPIOA
-#define USART_FC_TX_Pin     GPIO_PIN9
+#define USART_FC_TX_Pin     GPIO_PIN_9
 #define USART_FC_RX_Port    GPIOA
-#define USART_FC_RX_Pin     GPIO_PIN10
+#define USART_FC_RX_Pin     GPIO_PIN_10
 
 /* ==========================================================================
  * UWB configuration
@@ -114,6 +114,11 @@
 
 /** Tag short address (IEEE 802.15.4 short address format) */
 #define TAG_SHORT_ADDR          0x0001
+
+/** Default anchor ID (override in anchor/anchor_config.h) */
+#ifndef ANCHOR_ID
+#define ANCHOR_ID               1
+#endif
 
 /* ==========================================================================
  * Hardware constants

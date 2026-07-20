@@ -8,6 +8,7 @@
 
 #include "../shared/shared_config.h"
 #include "../Application/led_manager.h"
+#include "../Application/config_store.h"
 #include "../Drivers/UWB/uwb_radio.h"
 #include "../Drivers/UWB/uwb_twr.h"
 #include "tag_config.h"
@@ -20,6 +21,8 @@
 
 void tag_main_init(void)
 {
+    device_config_t cfg;
+
     printf("Tag: Starting...\r\n");
 
     if (!uwb_radio_init()) {
@@ -30,8 +33,14 @@ void tag_main_init(void)
         }
     }
 
-    uwb_radio_configure_channel(UWB_CHANNEL);
-    uwb_radio_set_antenna_delay(TX_ANT_DLY_DEFAULT, RX_ANT_DLY_DEFAULT);
+    /* Load saved config or use defaults */
+    if (!config_load(&cfg)) {
+        config_set_defaults(&cfg, ROLE_TAG, 1);
+        printf("Config: using defaults\r\n");
+    }
+
+    uwb_radio_configure_channel(cfg.channel);
+    uwb_radio_set_antenna_delay(cfg.tx_ant_delay, cfg.rx_ant_delay);
     uwb_radio_enable_interrupts();
 
     tag_twr_init();
