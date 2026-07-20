@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<STM32Project>
+<Targets>
+<Target name="STM32F103CBT6"/>
+</Targets>
+<Mcu Name="STM32F103CBTx" Package="LQFP48" RefName="STM32F103CBT6">
+<Core>ARM Cortex-M3</Core>
+<Frequency>72</Frequency>
+<Ram>20</Ram>
+<Rom>128</Rom>
+</Mcu>
+<PinAssignment>
+<Pin Name="PA0"  Signal="S_WKUP"     />
+<Pin Name="PA1"  Signal="GPIO_Input"  />
+<Pin Name="PA2"  Signal="USART2_TX"   />
+<Pin Name="PA3"  Signal="USART2_RX"   />
+<Pin Name="PA4"  Signal="GPIO_Output" Label="DWM_CS"     />
+<Pin Name="PA5"  Signal="SPI1_SCK"    />
+<Pin Name="PA6"  Signal="SPI1_MISO"   />
+<Pin Name="PA7"  Signal="SPI1_MOSI"   />
+<Pin Name="PA8"  Signal="GPIO_Input"  />
+<Pin Name="PA9"  Signal="USART1_TX"   />
+<Pin Name="PA10" Signal="USART1_RX"   />
+<Pin Name="PA11" Signal="GPIO_Input"  />
+<Pin Name="PA12" Signal="GPIO_Input"  />
+<Pin Name="PA13" Signal="SYS_SWDIO"   />
+<Pin Name="PA14" Signal="SYS_SWCLK"   />
+<Pin Name="PA15" Signal="GPIO_Input"  />
+<Pin Name="PB0"  Signal="GPIO_EXTI0"  Label="DWM_IRQ"    />
+<Pin Name="PB1"  Signal="GPIO_Output" Label="DWM_RSTN"   />
+<Pin Name="PB2"  Signal="GPIO_Input"  />
+<Pin Name="PB3"  Signal="GPIO_Input"  />
+<Pin Name="PB4"  Signal="GPIO_Input"  />
+<Pin Name="PB5"  Signal="GPIO_Input"  />
+<Pin Name="PB6"  Signal="I2C1_SCL"    />
+<Pin Name="PB7"  Signal="I2C1_SDA"    />
+<Pin Name="PB8"  Signal="GPIO_Output" Label="LED_RUN"    />
+<Pin Name="PB9"  Signal="GPIO_Output" Label="LED_UWB"    />
+<Pin Name="PB10" Signal="GPIO_Output" Label="DWM_WAKEUP" />
+<Pin Name="PB11" Signal="GPIO_Output" Label="LED_FIX"    />
+<Pin Name="PB12" Signal="GPIO_Input"  />
+<Pin Name="PB13" Signal="GPIO_Input"  />
+<Pin Name="PB14" Signal="GPIO_Input"  />
+<Pin Name="PB15" Signal="GPIO_Input"  />
+</PinAssignment>
+<GPIO>
+<GPIO Pin="PA4"  Mode="Output" Pull="Pull-up" Speed="High"    Label="DWM_CS"     />
+<GPIO Pin="PB0"  Mode="EXTI0"  Pull="No-pull" Trigger="Rising" Label="DWM_IRQ"    />
+<GPIO Pin="PB1"  Mode="Output" Type="Open-Drain" Pull="No-pull" Default="High" Label="DWM_RSTN"  />
+<GPIO Pin="PB8"  Mode="Output" Pull="No-pull" Label="LED_RUN"   />
+<GPIO Pin="PB9"  Mode="Output" Pull="No-pull" Label="LED_UWB"   />
+<GPIO Pin="PB10" Mode="Output" Pull="No-pull" Default="Low"  Label="DWM_WAKEUP" />
+<GPIO Pin="PB11" Mode="Output" Pull="No-pull" Label="LED_FIX"   />
+</GPIO>
+<Peripherals>
+<Peripheral Name="RCC">
+<HSE>HSE_Crystal</HSE>
+<HSE_Prediv>1</HSE_Prediv>
+<PLL_Source>HSE</PLL_Source>
+<PLL_Mul>9</PLL_Mul>
+<AHB_Prescaler>1</AHB_Prescaler>
+<APB1_Prescaler>2</APB1_Prescaler>
+<APB2_Prescaler>1</APB2_Prescaler>
+</Peripheral>
+<Peripheral Name="SYS">
+<Debug>Serial_Wire</Debug>
+<Timebase_Source>SysTick</Timebase_Source>
+</Peripheral>
+<Peripheral Name="SPI1">
+<Mode>Master_Full_Duplex</Mode>
+<DataWidth>8_Bit</DataWidth>
+<FirstBit>MSB_First</FirstBit>
+<CPOL>Low</CPOL>
+<CPHA>1Edge</CPHA>
+<NSS>Software</NSS>
+<BaudRatePrescaler>32</BaudRatePrescaler>
+</Peripheral>
+<Peripheral Name="USART1">
+<Mode>Asynchronous</Mode>
+<BaudRate>115200</BaudRate>
+<WordLength>8_Bit</WordLength>
+<Parity>None</Parity>
+<StopBits>1</StopBits>
+</Peripheral>
+<Peripheral Name="USART2">
+<Mode>Asynchronous</Mode>
+<BaudRate>115200</BaudRate>
+<WordLength>8_Bit</WordLength>
+<Parity>None</Parity>
+<StopBits>1</StopBits>
+</Peripheral>
+<Peripheral Name="I2C1">
+<Mode>I2C</Mode>
+<Speed>Standard</Speed>
+<ClockSpeed>100000</ClockSpeed>
+</Peripheral>
+</Peripherals>
+<NVIC>
+<Interrupt Name="EXTI0" Enabled="true" PreemptionPriority="5" SubPriority="0" />
+</NVIC>
+<ClockTree>
+<Source>HSE</Source>
+<Freq Unit="MHz">
+<HSE_Value>8</HSE_Value>
+<SYSCLK>72</SYSCLK>
+<HCLK>72</HCLK>
+<APB1_CLK>36</APB1_CLK>
+<APB2_CLK>72</APB2_CLK>
+<PLLCLK>72</PLLCLK>
+<SPI1_CLK>36</SPI1_CLK>
+<USART1_CLK>72</USART1_CLK>
+<USART2_CLK>36</USART2_CLK>
+<I2C1_CLK>36</I2C1_CLK>
+</Freq>
+</ClockTree>
+<Project>
+<Toolchain>Makefile</Toolchain>
+<HALVersion>STM32Cube_FW_F1_V1.8.5</HALVersion>
+<FirmwarePackage>STM32Cube FW_F1 V1.8.5</FirmwarePackage>
+</Project>
+</STM32Project>
