@@ -9,11 +9,20 @@
 #include "../shared/shared_config.h"
 #include "../Application/led_manager.h"
 #include "../Application/config_store.h"
+#include "../Application/Positioning/positioning.h"
 #include "../Drivers/UWB/uwb_radio.h"
 #include "../Drivers/UWB/uwb_twr.h"
 #include "tag_config.h"
 
 #include <stdio.h>
+
+/* Range callback context: route sample to positioning module */
+static void tag_range_cb(uint8_t anchor_id, float distance_m,
+                          uint32_t timestamp_ms, bool valid, void *context)
+{
+    (void)context;
+    positioning_on_range(anchor_id, distance_m, timestamp_ms, valid);
+}
 
 /* ==========================================================================
  * Public API — forward declarations
@@ -64,6 +73,9 @@ void tag_main_init(void)
     uwb_radio_enable_interrupts();
 
     tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_set_range_callback(tag_range_cb, NULL);
+
+    positioning_init();
 
     led_set_blink(LED_RUN, 500, 500);
 
@@ -73,4 +85,5 @@ void tag_main_init(void)
 void tag_main_loop(void)
 {
     tag_twr_process();
+    positioning_process(HAL_GetTick());
 }

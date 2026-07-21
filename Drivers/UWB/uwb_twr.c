@@ -219,6 +219,16 @@ static bool     tag_rx_enabled = false;
 /* ---- Recovery: set when rearm fails in callback, retried once in process ---- */
 static bool     tag_recovery_pending = false;
 
+/* ---- Range callback (TAG only) ---- */
+static tag_range_callback_t tag_range_cb = NULL;
+static void                *tag_range_cb_ctx = NULL;
+
+void tag_twr_set_range_callback(tag_range_callback_t cb, void *context)
+{
+    tag_range_cb     = cb;
+    tag_range_cb_ctx = context;
+}
+
 /* ---- Exchange context — validated on incoming frames ---- */
 static uint16_t tag_active_anchor_addr = 0;  /* set when Poll is sent       */
 static uint8_t  tag_expected_seq = 0;         /* seq we expect in Response/Report */
@@ -396,7 +406,13 @@ void tag_twr_process(void)
                     tag_poll_tx_ts,  tag_resp_rx_ts, tag_final_tx_ts,
                     tag_poll_rx_ts,  tag_resp_tx_ts, tag_final_rx_ts);
 
-                printf("$DIST,M1,S%d,%.2f\r\n", anchor_num, (dist >= 0.0f) ? dist : 0.0f);
+                bool valid = (dist > 0.0f && dist < 50.0f);
+                printf("$DIST,M1,S%d,%.2f\r\n", anchor_num, valid ? dist : 0.0f);
+
+                if (tag_range_cb) {
+                    uint32_t now = dw3000_port_tick_ms();
+                    tag_range_cb(anchor_num, valid ? dist : 0.0f, now, valid, tag_range_cb_ctx);
+                }
 
                 led_flash(LED_UWB, 1, 50);
 
@@ -416,6 +432,10 @@ void tag_twr_process(void)
             {
                 uint8_t anchor_num = tag_curr_anchor + 1;
                 printf("$DIST,M1,S%d,0.00\r\n", anchor_num);
+
+                if (tag_range_cb) {
+                    tag_range_cb(anchor_num, 0.0f, dw3000_port_tick_ms(), false, tag_range_cb_ctx);
+                }
 
                 dwt_forcetrxoff();
 

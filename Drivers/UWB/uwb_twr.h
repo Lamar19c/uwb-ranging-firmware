@@ -128,6 +128,15 @@ bool tag_twr_rearm_rx(void);
 bool anchor_twr_rearm_rx(void);
 
 /* ==========================================================================
+ * Range callback — TAG only. Invoked on each ranging event.
+ * ========================================================================== */
+
+typedef void (*tag_range_callback_t)(
+    uint8_t anchor_id, float distance_m, uint32_t timestamp_ms, bool valid, void *context);
+
+void tag_twr_set_range_callback(tag_range_callback_t cb, void *context);
+
+/* ==========================================================================
  * Shared distance computation
  * ========================================================================== */
 

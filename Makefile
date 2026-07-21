@@ -71,6 +71,7 @@ C_DEFS += $(STUB_DEF)
 
 C_INCLUDES  = -ICore/Inc
 C_INCLUDES += -IApplication
+C_INCLUDES += -IApplication/Positioning
 C_INCLUDES += -Itag
 C_INCLUDES += -Ianchor
 C_INCLUDES += -Ishared
@@ -169,7 +170,11 @@ endif
 
 # Role-specific sources
 ifeq ($(BUILD_MODE), TAG)
-    ROLE_SRC  = tag/tag_main.c
+    ROLE_SRC   = tag/tag_main.c
+    ROLE_SRC  += Application/Positioning/positioning.c
+    ROLE_SRC  += Application/Positioning/uwb_ekf.c
+    ROLE_SRC  += Application/Positioning/uwb_nmea.c
+    ROLE_SRC  += Application/Positioning/nmea_uart.c
 else
     ROLE_SRC  = anchor/anchor_main.c
 endif
@@ -227,7 +232,7 @@ $(BUILD_DIR):
 # --- ELF linking -----------------------------------------------------------
 $(TARGET_ELF): $(OBJECTS)
 	@echo "Linking $(TARGET_ELF)..."
-	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
+	$(LD) -o $@ $(OBJECTS) $(LDFLAGS) -lm
 
 # --- C compilation ---------------------------------------------------------
 $(BUILD_DIR)/%.o: %.c
