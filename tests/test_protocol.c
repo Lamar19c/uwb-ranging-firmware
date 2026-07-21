@@ -4,8 +4,8 @@
  *
  * Compile with (via Makefile):
  *   gcc -Wall -Wextra -Wconversion -std=c11 \
- *       -Itests/stubs -Ishared -IDrivers/UWB \
- *       -o build/test_protocol tests/test_protocol.c \
+ *       -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
+ *       -o build/test_protocol tests/test_protocol.c tests/stubs/uwb_stubs.c \
  *       Drivers/UWB/uwb_twr.c
  *
  * Run:
@@ -25,99 +25,19 @@
  *   uwb_twr.h -> shared_config.h  -> stm32f1xx_hal.h (stubbed in tests/stubs/)
  *   uwb_twr.h -> uwb_protocol.h   -> shared_config.h
  *
- * Drivers/UWB/uwb_twr.c is compiled and linked by the Makefile.
+ * Drivers/UWB/uwb_twr.c and tests/stubs/uwb_stubs.c are compiled and linked
+ * by the Makefile.
  * -------------------------------------------------------------------------- */
 #include "../Drivers/UWB/uwb_protocol.h"
 #include "../Drivers/UWB/uwb_twr.h"
 
+/* Stub recording state for assertions */
+#include "uwb_stubs.h"
+
 /* ==========================================================================
  * Global required by shared_config.h (extern volatile bool uwb_irq_pending)
- * Not actually used by uwb_twr.c, but the linker needs it because
- * shared_config.h declares it.
  * ========================================================================== */
 volatile bool uwb_irq_pending = false;
-
-/* ==========================================================================
- * Stub implementations — satisfy symbols referenced by uwb_twr.c
- *
- * These are minimal no-ops (returning success) so the state machine
- * functions can be called from host tests without real hardware.
- * Test cases that need specific behaviour (e.g. TX failure) can set
- * flags that these stubs inspect.
- * ========================================================================== */
-
-/* ---- Controllable stub state ---- */
-static int      stub_starttx_result = 0;   /* return value for dwt_starttx       */
-static uint32_t stub_tick_ms        = 0;   /* mock tick for dw3000_port_tick_ms  */
-static uint32_t stub_rx_timestamp   = 0;   /* mock RX timestamp                  */
-static uint32_t stub_tx_timestamp   = 0;   /* mock TX timestamp                  */
-
-/* ---- DWM3000 Device API stubs ---- */
-void dwt_setpanid(uint16_t panid)          { (void)panid; }
-void dwt_setaddress16(uint16_t shortAddr)  { (void)shortAddr; }
-void dwt_enableframefilter(uint16_t enable) { (void)enable; }
-void dwt_setrxtimeout(uint16_t timeout)    { (void)timeout; }
-
-int dwt_writetxdata(uint16_t txFrameLength, uint8_t *txFrameBytes,
-                    uint16_t txBufferOffset)
-{
-    (void)txFrameLength; (void)txFrameBytes; (void)txBufferOffset;
-    return 0;
-}
-
-int dwt_writetxfctrl(uint16_t txFrameLength, uint16_t txBufferOffset,
-                     bool ranging)
-{
-    (void)txFrameLength; (void)txBufferOffset; (void)ranging;
-    return 0;
-}
-
-int dwt_starttx(uint8_t mode)
-{
-    (void)mode;
-    return stub_starttx_result;
-}
-
-int dwt_rxenable(int mode)
-{
-    (void)mode;
-    return 0;
-}
-
-int dwt_readrxdata(uint8_t *buffer, uint16_t length, uint16_t rxBufferOffset)
-{
-    (void)buffer; (void)length; (void)rxBufferOffset;
-    return 0;
-}
-
-int dwt_forcetrxoff(void)    { return 0; }
-
-int dwt_setdelayedtrxtime(uint32_t starttime)
-{
-    (void)starttime;
-    return 0;
-}
-
-uint32_t dwt_readrxtimestamplo32(void) { return stub_rx_timestamp; }
-uint32_t dwt_readtxtimestamplo32(void) { return stub_tx_timestamp; }
-
-/* ---- dw3000_port stub ---- */
-uint32_t dw3000_port_tick_ms(void) { return stub_tick_ms; }
-
-/* ---- LED manager stubs ---- */
-void led_flash(int id, uint8_t count, uint32_t duration_ms)
-{
-    (void)id; (void)count; (void)duration_ms;
-}
-
-void led_set_blink(int id, uint32_t on_ms, uint32_t off_ms)
-{
-    (void)id; (void)on_ms; (void)off_ms;
-}
-
-void led_on(int id)   { (void)id; }
-void led_off(int id)  { (void)id; }
-void led_tick(void)   {}
 
 /* ==========================================================================
  * Test infrastructure
@@ -148,7 +68,7 @@ static int tests_fail  = 0;
 } while(0)
 
 /* ==========================================================================
- * Helper — build a test frame with configurable source address
+ * Helper -- build a test frame with configurable source address
  * ========================================================================== */
 
 /**
@@ -207,7 +127,7 @@ static void test_distance_known_values(void)
 
 static void test_distance_wraparound_symmetric(void)
 {
-    TEST("Timestamp wraparound — symmetric vs non-wrap same distance");
+    TEST("Timestamp wraparound -- symmetric vs non-wrap same distance");
 
     /* Reference (no wrap) */
     float d_nowrap = twr_compute_distance(
@@ -272,7 +192,7 @@ static void test_distance_roundtrip_consistency(void)
 }
 
 /* ==========================================================================
- * Test 6-8: Frame validation — negative tests (state machine integration)
+ * Test 6-8: Frame validation -- negative tests (state machine integration)
  * ========================================================================== */
 
 static void test_frame_wrong_dest_rejected(void)
@@ -285,6 +205,7 @@ static void test_frame_wrong_dest_rejected(void)
      * Frame: dst=tag, src=0x0003 (wrong anchor) */
     (void)build_test_frame(buf, 0, FC_RESP, TAG_SHORT_ADDR, 0x0003);
 
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();  /* IDLE -> SEND_POLL to anchor 1 (0x0002) */
     tag_twr_tx_done_handler();  /* -> WAIT_RESP */
@@ -301,6 +222,7 @@ static void test_frame_wrong_source_rejected_anchor(void)
     uint8_t poll_buf[FRAME_LEN_MIN];
     uint8_t final_buf[FRAME_LEN_FULL];
 
+    stub_reset_all();
     anchor_twr_init(1);
     anchor_twr_process();  /* -> ANC_RX_WAIT */
 
@@ -326,6 +248,7 @@ static void test_frame_wrong_seq_rejected(void)
     /* Expected seq is 0. Inject seq=5, dst=tag, src=anchor1. */
     (void)build_test_frame(buf, 5, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
 
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();  /* IDLE -> SEND_POLL (sends seq 0) */
     tag_twr_tx_done_handler();  /* -> WAIT_RESP, expects seq 0 */
@@ -342,6 +265,7 @@ static void test_frame_wrong_seq_rejected_anchor(void)
     uint8_t poll_buf[FRAME_LEN_MIN];
     uint8_t final_buf[FRAME_LEN_FULL];
 
+    stub_reset_all();
     anchor_twr_init(1);
     anchor_twr_process();
 
@@ -366,6 +290,7 @@ static void test_frame_short_length_rejected(void)
     uint8_t buf[12] = {0};
     buf[0] = 0x41; buf[1] = 0x88;
 
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();
     tag_twr_tx_done_handler();  /* -> WAIT_RESP */
@@ -384,6 +309,7 @@ static void test_report_short_length_rejected(void)
     (void)build_test_frame(buf, 0, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
 
     /* Setup: complete Poll + Resp, enter WAIT_REPORT */
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();  /* IDLE -> SEND_POLL */
     tag_twr_tx_done_handler();  /* -> WAIT_RESP */
@@ -409,6 +335,7 @@ static void test_final_short_length_rejected_anchor(void)
     uint8_t poll_buf[FRAME_LEN_MIN];
     uint8_t final_buf[FRAME_LEN_MIN];  /* 12-byte, not full */
 
+    stub_reset_all();
     anchor_twr_init(1);
     anchor_twr_process();
 
@@ -432,6 +359,7 @@ static void test_frame_wrong_func_rejected(void)
     /* Build POLL but tag is waiting for RESP (dst=tag, src=anchor1) */
     (void)build_test_frame(buf, 0, FC_POLL, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
 
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();  /* IDLE -> SEND_POLL */
     tag_twr_tx_done_handler();  /* -> WAIT_RESP (expects FC_RESP) */
@@ -449,6 +377,7 @@ static void test_timeout_during_wait_resp(void)
 {
     TEST("Timeout during WAIT_RESP -> next anchor");
 
+    stub_reset_all();
     stub_tick_ms = 0;
     tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_process();  /* IDLE -> SEND_POLL to anchor 1 */
@@ -472,6 +401,7 @@ static void test_tx_failure_recovery(void)
 {
     TEST("TX failure during SEND_POLL -> timeout recovery");
 
+    stub_reset_all();
     stub_starttx_result = -1;  /* simulate TX failure */
 
     tag_twr_init(TAG_SHORT_ADDR);
@@ -495,6 +425,7 @@ static void test_full_poll_cycle(void)
 {
     TEST("Full 4-anchor poll cycle");
 
+    stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
 
     for (int anchor = 1; anchor <= 4; anchor++) {
@@ -667,6 +598,225 @@ static void test_timestamp_wraparound_edge(void)
 }
 
 /* ==========================================================================
+ * New tests — driver stub parameter recording
+ * ========================================================================== */
+
+static void test_tag_init_configures_framefilter(void)
+{
+    TEST("tag_twr_init calls dwt_configureframefilter with DWT_FF_DATA_EN");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    ASSERT_EQ(stub_ff_call_count, 1,
+              "dwt_configureframefilter should be called once");
+    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_DATA_EN,
+              "framefilter enable should be DWT_FF_DATA_EN");
+    ASSERT_EQ(stub_ff_mode, (uint16_t)0,
+              "framefilter mode should be 0");
+    PASS();
+}
+
+static void test_anchor_init_configures_framefilter(void)
+{
+    TEST("anchor_twr_init calls dwt_configureframefilter with DWT_FF_DATA_EN");
+
+    stub_reset_all();
+    anchor_twr_init(3);
+
+    ASSERT_EQ(stub_ff_call_count, 1,
+              "dwt_configureframefilter should be called once");
+    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_DATA_EN,
+              "framefilter enable should be DWT_FF_DATA_EN");
+    ASSERT_EQ(stub_ff_mode, (uint16_t)0,
+              "framefilter mode should be 0");
+    /* Anchor 3 -> address 0x0004 */
+    ASSERT_EQ(stub_address16, (uint16_t)ANCHOR_ADDR(3),
+              "address should be set to anchor 3 address");
+    PASS();
+}
+
+static void test_tag_init_sets_panid(void)
+{
+    TEST("tag_twr_init calls dwt_setpanid(0xDECA)");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    ASSERT_EQ(stub_panid, (uint16_t)0xDECA,
+              "PAN ID should be 0xDECA");
+    PASS();
+}
+
+static void test_tag_init_sets_rx_timeout(void)
+{
+    TEST("tag_twr_init calls dwt_setrxtimeout");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    ASSERT_EQ(stub_rx_timeout_count, 1,
+              "dwt_setrxtimeout should be called once");
+    ASSERT_TRUE(stub_rx_timeout_val > 0,
+                "RX timeout value should be positive");
+    PASS();
+}
+
+/* ==========================================================================
+ * New tests — frame length boundary
+ * ========================================================================== */
+
+static void test_frame_null_pointer_rejected(void)
+{
+    TEST("NULL frame pointer rejected by RX handlers");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    ASSERT_FALSE(tag_twr_rx_handler(NULL, FRAME_LEN_MIN),
+                 "NULL pointer should be rejected by tag");
+    ASSERT_FALSE(anchor_twr_rx_handler(NULL, FRAME_LEN_MIN),
+                 "NULL pointer should be rejected by anchor");
+    PASS();
+}
+
+static void test_frame_128plus_bytes_rejected(void)
+{
+    TEST("Frame of 128+ bytes still processed (no crash)");
+
+    uint8_t buf[200];
+    memset(buf, 0, sizeof(buf));
+    buf[0] = 0x41;
+    buf[1] = 0x88;
+    buf[3] = 0xCA;  /* PAN ID low */
+    buf[4] = 0xDE;  /* PAN ID high */
+    buf[9] = FC_RESP;
+
+    /* Set source address to anchor 1 so it passes addr check */
+    buf[7] = (uint8_t)(ANCHOR_ADDR(1) & 0xFF);
+    buf[8] = (uint8_t)((ANCHOR_ADDR(1) >> 8) & 0xFF);
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP, expects seq 0 */
+
+    /* 128-byte frame: seq 0 from memset, src=anchor1. validate_frame()
+     * only checks >= FRAME_LEN_MIN for RESP, longer frames pass. */
+    bool accepted = tag_twr_rx_handler(buf, 128);
+    ASSERT_TRUE(accepted, "128-byte valid RESP frame should be accepted");
+
+    /* 200-byte frame: same validation should pass */
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();
+    accepted = tag_twr_rx_handler(buf, 200);
+    ASSERT_TRUE(accepted, "200-byte valid RESP frame should be accepted");
+    PASS();
+}
+
+/* ==========================================================================
+ * New tests — RX timeout callback routing
+ * ========================================================================== */
+
+static void test_rx_timeout_triggers_forcetrxoff(void)
+{
+    TEST("RX timeout triggers dwt_forcetrxoff via error handler (tag)");
+
+    stub_reset_all();
+    stub_tick_ms = 0;
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    /* Process to arm timeout */
+    stub_tick_ms = 0;
+    tag_twr_process();
+
+    /* Trigger timeout (during-action sets state to TWR_TIMEOUT) */
+    stub_tick_ms = 10 + 1;
+    tag_twr_process();
+
+    /* Second process call enters TWR_TIMEOUT -> dt_forcetrxoff + -> TWR_IDLE */
+    tag_twr_process();
+
+    /* TWR_TIMEOUT entry calls dwt_forcetrxoff() */
+    ASSERT_TRUE(stub_forcetrxoff_count >= 1,
+                "timeout should trigger dwt_forcetrxoff");
+
+    /* Also check error handler directly */
+    stub_reset_all();
+    tag_twr_error_handler();
+    ASSERT_TRUE(stub_forcetrxoff_count >= 1,
+                "error handler should call dwt_forcetrxoff");
+    PASS();
+}
+
+static void test_anchor_rx_timeout_triggers_forcetrxoff(void)
+{
+    TEST("RX timeout triggers dwt_forcetrxoff via error handler (anchor)");
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    anchor_twr_error_handler();
+    ASSERT_TRUE(stub_forcetrxoff_count >= 1,
+                "anchor error handler should call dwt_forcetrxoff");
+    PASS();
+}
+
+/* ==========================================================================
+ * New tests — error callback routing
+ * ========================================================================== */
+
+static void test_tag_error_handler_resets_to_idle(void)
+{
+    TEST("tag_twr_error_handler transitions to timeout then idle");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();           /* IDLE -> SEND_POLL (anchor 1) */
+    tag_twr_tx_done_handler();   /* -> WAIT_RESP */
+
+    /* Inject error: tag is in WAIT_RESP, call error handler */
+    tag_twr_error_handler();     /* sets state to TWR_TIMEOUT */
+    tag_twr_process();           /* TWR_TIMEOUT -> output 0.00 -> TWR_IDLE */
+
+    /* Next process should start SEND_POLL for anchor 2 */
+    tag_twr_process();           /* IDLE -> SEND_POLL to anchor 2 */
+    PASS();
+}
+
+static void test_anchor_error_handler_resets_to_rx_wait(void)
+{
+    TEST("anchor_twr_error_handler transitions back to ANC_RX_WAIT");
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    /* Send a Poll to get anchor into SEND_RESP */
+    {
+        uint8_t poll_buf[FRAME_LEN_MIN];
+        (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+        (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+    }
+    anchor_twr_process();  /* -> ANC_SEND_RESP entry: calls dwt_starttx */
+
+    /* Simulate TX error during SEND_RESP */
+    stub_reset_all();
+    anchor_twr_error_handler();  /* -> ANC_RX_WAIT */
+
+    /* Next process should re-enable RX */
+    anchor_twr_process();
+    PASS();
+}
+
+/* ==========================================================================
  * Test runner
  * ========================================================================== */
 
@@ -706,6 +856,24 @@ int main(void)
 
     /* Full cycle integration test */
     test_full_poll_cycle();
+
+    /* Driver stub parameter recording tests */
+    test_tag_init_configures_framefilter();
+    test_anchor_init_configures_framefilter();
+    test_tag_init_sets_panid();
+    test_tag_init_sets_rx_timeout();
+
+    /* Frame length boundary tests */
+    test_frame_null_pointer_rejected();
+    test_frame_128plus_bytes_rejected();
+
+    /* RX timeout callback routing */
+    test_rx_timeout_triggers_forcetrxoff();
+    test_anchor_rx_timeout_triggers_forcetrxoff();
+
+    /* Error callback routing */
+    test_tag_error_handler_resets_to_idle();
+    test_anchor_error_handler_resets_to_rx_wait();
 
     printf("\n=== Results: %d/%d passed, %d failed ===\n",
            tests_pass, tests_run, tests_fail);

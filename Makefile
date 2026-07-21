@@ -273,9 +273,13 @@ clean:
 # --- Host tests ------------------------------------------------------------
 test:
 	@echo "=== Running host-based protocol tests ==="
+	@mkdir -p build
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB \
-	    -o build/test_protocol tests/test_protocol.c \
+	    -o build/test_protocol \
+	    tests/test_protocol.c tests/stubs/uwb_stubs.c \
 	    Drivers/UWB/uwb_twr.c \
-	    && build/test_protocol
-	@echo "=== All host tests passed ==="
+	    -lm
+	build/test_protocol; TEST_EXIT=$$?; \
+	echo "=== Host tests complete ==="; \
+	exit $$TEST_EXIT
