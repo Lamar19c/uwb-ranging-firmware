@@ -568,7 +568,7 @@ static uint32_t anc_final_rx_ts = 0;
 static uint32_t anc_rx_start_ms = 0;
 static uint32_t anc_final_wait_start_ms = 0;  /* tick at Poll accept, wrap-safe */
 static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
-static bool     anc_rx_failed = false;        /* set when RX-enable fails       */
+static bool     anc_rx_enabled = false;       /* true when RX is active         */
 
 /* ---- Exchange context — validated across Poll/Final ---- */
 static uint16_t anc_tag_addr = 0;         /* tag address from Poll          */
@@ -614,7 +614,7 @@ void anchor_twr_init(uint8_t anchor_id)
     anc_tag_addr            = 0;
     anc_expected_seq        = 0;
     anc_my_addr             = my_addr;
-    anc_rx_failed           = false;
+    anc_rx_enabled          = false;
     anc_final_wait_start_ms = 0;
 }
 
@@ -632,10 +632,10 @@ void anchor_twr_process(void)
 
         case ANC_RX_WAIT:
             if (!enable_rx_immediate()) {
-                anc_rx_failed = true;
+                anc_rx_enabled = false;
                 dwt_forcetrxoff();
             } else {
-                anc_rx_failed = false;
+                anc_rx_enabled = true;
             }
             anc_rx_start_ms = dw3000_port_tick_ms();
             break;
@@ -733,16 +733,15 @@ void anchor_twr_process(void)
             }
             /* RX watchdog: force TRX off + re-enable RX every 100 ms */
             if ((uint32_t)(now - anc_rx_start_ms) >= ANC_RX_WATCHDOG_MS) {
-                if (!anc_rx_failed) {
+                if (anc_rx_enabled) {
                     dwt_forcetrxoff();
+                    anc_rx_enabled = false;
                 }
-                if (!enable_rx_immediate()) {
-                    anc_rx_failed = true;
-                    dwt_forcetrxoff();
-                } else {
-                    anc_rx_failed = false;
+                if (enable_rx_immediate()) {
+                    anc_rx_enabled = true;
+                    anc_rx_start_ms = now;
                 }
-                anc_rx_start_ms = now;
+                /* On failure: anc_rx_enabled stays false, next process retries */
             }
         }
         break;
@@ -878,11 +877,11 @@ bool anchor_twr_rearm_rx(void)
      * so we do not touch it here — only re-arm the receiver.
      */
     if (!enable_rx_immediate()) {
-        anc_rx_failed = true;
+        anc_rx_enabled = false;
         dwt_forcetrxoff();
         return false;
     }
-    anc_rx_failed = false;
+    anc_rx_enabled = true;
     return true;
 }
 
@@ -904,6 +903,6 @@ void anchor_twr_error_handler(void)
     anc_state               = ANC_RX_WAIT;
     anc_last_state          = ANC_SEND_REPORT;
     anc_expecting_final     = false;
-    anc_rx_failed           = false;
+    anc_rx_enabled          = false;
     anc_final_wait_start_ms = 0;
 }

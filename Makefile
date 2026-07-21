@@ -271,20 +271,24 @@ clean:
 	rm -rf build/
 
 # --- Host tests ------------------------------------------------------------
+
+# Common source and header dependencies for test targets
+TEST_COMMON_SRCS := tests/stubs/uwb_stubs.c Drivers/UWB/uwb_twr.c
+TEST_HEADERS := Drivers/UWB/uwb_twr.h Drivers/UWB/uwb_radio.h Drivers/UWB/uwb_protocol.h \
+    tests/stubs/uwb_stubs.h shared/shared_config.h
+
 test: build/test_protocol build/test_radio_tag build/test_radio_anchor
 	@echo "=== Protocol tests ==="
-	build/test_protocol; TEST_EXIT=$$?; \
-	echo ""; \
-	echo "=== TAG radio callback tests ==="; \
-	build/test_radio_tag; TEST_EXIT2=$$?; \
-	echo ""; \
-	echo "=== Anchor radio callback tests ==="; \
-	build/test_radio_anchor; TEST_EXIT3=$$?; \
-	TOTAL=$$((TEST_EXIT + TEST_EXIT2 + TEST_EXIT3)); \
-	echo "=== Host tests complete ==="; \
-	exit $$TOTAL
+	build/test_protocol || exit 1
+	@echo ""
+	@echo "=== TAG radio callback tests ==="
+	build/test_radio_tag || exit 1
+	@echo ""
+	@echo "=== Anchor radio callback tests ==="
+	build/test_radio_anchor || exit 1
+	@echo "=== Host tests complete ==="
 
-build/test_protocol:
+build/test_protocol: tests/test_protocol.c $(TEST_COMMON_SRCS) $(TEST_HEADERS)
 	@mkdir -p build
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB \
@@ -293,7 +297,7 @@ build/test_protocol:
 	    Drivers/UWB/uwb_twr.c \
 	    -lm
 
-build/test_radio_tag:
+build/test_radio_tag: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Drivers/UWB/uwb_radio.c $(TEST_HEADERS)
 	@mkdir -p build
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
@@ -303,7 +307,7 @@ build/test_radio_tag:
 	    Drivers/UWB/uwb_twr.c Drivers/UWB/uwb_radio.c \
 	    -lm
 
-build/test_radio_anchor:
+build/test_radio_anchor: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Drivers/UWB/uwb_radio.c $(TEST_HEADERS)
 	@mkdir -p build
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
