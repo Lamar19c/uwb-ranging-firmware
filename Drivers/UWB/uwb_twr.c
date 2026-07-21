@@ -453,7 +453,12 @@ void tag_twr_process(void)
             if (enable_rx_immediate()) {
                 tag_rx_enabled = true;
             } else {
-                tag_twr_error_handler();
+                /* Transition to timeout — TWR_TIMEOUT entry does the
+                 * single dwt_forcetrxoff().  Do NOT call error_handler
+                 * here or we would force-off twice. */
+                tag_rx_enabled = false;
+                tag_state      = TWR_TIMEOUT;
+                tag_last_state = TWR_WAIT_RESP;
             }
         }
         break;
@@ -470,7 +475,9 @@ void tag_twr_process(void)
             if (enable_rx_immediate()) {
                 tag_rx_enabled = true;
             } else {
-                tag_twr_error_handler();
+                tag_rx_enabled = false;
+                tag_state      = TWR_TIMEOUT;
+                tag_last_state = TWR_WAIT_REPORT;
             }
         }
         break;
@@ -789,7 +796,8 @@ void anchor_twr_process(void)
                         anchor_twr_error_handler();
                     }
                     /* Idle listening: anc_rx_enabled=false, anc_rx_start_ms
-                     * unchanged → watchdog will retry on next process(). */
+                     * unchanged → watchdog retries on next expiry (up to
+                     * ANC_RX_WATCHDOG_MS delay).  No busy-loop re-enable. */
                 }
                 break;
             }

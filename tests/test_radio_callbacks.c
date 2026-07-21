@@ -366,7 +366,7 @@ static void test_anchor_deadline_wraparound_not_expired_process(void)
 
     int forctrxoff_before = stub_forcetrxoff_count;
     /* Advance: (UINT32_MAX - 20) + 48 = UINT32_MAX + 28 -> wraps to 28.
-     * Elapsed = (uint32_t)(28 - (UINT32_MAX - 20)) = 48 < 50, NOT expired. */
+     * Elapsed = (uint32_t)(28 - (UINT32_MAX - 20)) = 49 < 50, NOT expired. */
     stub_tick_ms = 28;
 
     anchor_twr_process();  /* during-state: anchor_final_wait_expired returns false */
@@ -761,6 +761,49 @@ static void test_tag_process_timeout_no_reenable(void)
     PASS();
 }
 
+/* ==========================================================================
+ * Test TAG-6: rxenable double failure → single forcetrxoff, anchor advances once
+ * ========================================================================== */
+
+static void test_tag_double_rxenable_failure_single_forcetrxoff(void)
+{
+    TEST("TAG: double rxenable fail -> single forcetrxoff, anchor advances once");
+
+    uint8_t resp_wrong[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    stub_tick_ms = 0;
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();           /* IDLE -> SEND_POLL, exchange_seq=0 */
+    tag_twr_tx_done_handler();   /* -> WAIT_RESP */
+    tag_twr_process();           /* WAIT_RESP entry: RX succeeds */
+
+    /* Inject wrong-seq RESP: callback rearm fails (DWT_ERROR) */
+    stub_rxenable_result = (int)DWT_ERROR;
+    (void)build_test_frame(resp_wrong, 99, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+    stub_set_rx_data(resp_wrong, FRAME_LEN_MIN);
+    { dwt_cb_data_t cb = {0}; cb.datalength = (uint16_t)(FRAME_LEN_MIN + FCS_LEN);
+      uwb_radio_test_invoke_rx_ok(&cb); }
+
+    /* Process: recovery_pending retry fails.
+     * during-state transitions to TWR_TIMEOUT WITHOUT calling error_handler.
+     * Next process enters TWR_TIMEOUT: single forcetrxoff. */
+    int rx_before = stub_rxenable_count;
+    int foff_before = stub_forcetrxoff_count;
+    tag_twr_process();  /* during-state: retry fails -> sets tag_state=TWR_TIMEOUT */
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "during-state: exactly 1 retry attempt");
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before,
+              "during-state: no forcetrxoff (TWR_TIMEOUT entry will do it)");
+
+    /* Next process enters TWR_TIMEOUT -> exactly 1 forcetrxoff total */
+    tag_twr_process();
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before + 1,
+              "TWR_TIMEOUT entry: exactly 1 forcetrxoff total across entire failure chain");
+
+    PASS();
+}
+
 #endif /* TAG_MODE */
 
 /* ==========================================================================
@@ -854,49 +897,48 @@ static void test_anchor_rxenable_recovery(void)
 
 static void test_anchor_idle_double_failure_not_deaf(void)
 {
-    TEST("Anchor idle: two consecutive rxenable failures -> recovers on third");
+    TEST("Anchor idle: double rxenable failure via callback -> watchdog recovers");
 
     stub_reset_all();
-    stub_rxenable_result = (int)DWT_ERROR;
-
     anchor_twr_init(1);
-    anchor_twr_process();  /* entry: rxenable fails -> anc_rx_enabled=false, forcetrxoff */
+    anchor_twr_process();  /* entry: RX succeeds (DWT_SUCCESS) */
 
-    int foff_before = stub_forcetrxoff_count;
-    int rx_before   = stub_rxenable_count;
-
-    /* Process again: anc_recovery_pending was set? No — entry sets it...
-       Actually entry path tries once, fails, sets anc_rx_enabled=false.
-       No recovery_pending yet. Watchdog won't fire (tick=0).
-       So directly test: inject RX error via callback -> rearm fails -> recovery_pending. */
-
+    /* Make rxenable fail, inject RX error via production callback.
+     * Re-arm fails → anc_recovery_pending=true, anc_rx_enabled=false.
+     * Callback must NOT call forcetrxoff. */
+    stub_rxenable_result = (int)DWT_ERROR;
     { dwt_cb_data_t cb = {0};
       uwb_radio_test_invoke_rx_error(&cb); }
-    /* rearm failed (rxenable=DWT_ERROR) -> anc_recovery_pending=true, anc_rx_enabled=false */
 
-    int rx_before2 = stub_rxenable_count;
-    /* Process: recovery_pending -> retry fails again (still DWT_ERROR)
-     * anc_rx_enabled already false → no extra forcetrxoff */
-    anchor_twr_process();
-    ASSERT_EQ(stub_rxenable_count, rx_before2 + 1,
-              "recovery_pending retry: exactly 1 attempt");
-    ASSERT_EQ(stub_forcetrxoff_count, 1,
-              "only 1 forcetrxoff total (initial entry, not repeated)");
+    /* Process: recovery_pending retry fails again (still DWT_ERROR).
+     * anc_expecting_final=false → no error_handler, anc_rx_enabled stays false. */
+    {
+        int rx_before = stub_rxenable_count;
+        anchor_twr_process();
+        ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+                  "recovery_pending: exactly 1 retry attempt");
+        ASSERT_EQ(stub_forcetrxoff_count, 0,
+                  "no forcetrxoff: callback never force-offs, retry path doesn't either");
+    }
 
     /* Fix rxenable, advance tick past watchdog.
-     * anc_rx_enabled=false → skip forcetrxoff → try enable → success. */
+     * anc_rx_enabled=false → skip forcetrxoff → enable succeeds. */
     stub_rxenable_result = 0;
     stub_tick_ms = 101;  /* past ANC_RX_WATCHDOG_MS (100) */
-    int rx_before3 = stub_rxenable_count;
-    anchor_twr_process();
-    ASSERT_EQ(stub_rxenable_count, rx_before3 + 1,
-              "third process: rxenable succeeds, anchor recovers");
+    {
+        int rx_before = stub_rxenable_count;
+        anchor_twr_process();
+        ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+                  "watchdog: rxenable succeeds, anchor recovers");
+    }
 
     /* Can accept valid POLL */
-    uint8_t pb[FRAME_LEN_MIN];
-    (void)build_test_frame(pb, 7, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
-    ASSERT_TRUE(anchor_twr_rx_handler(pb, FRAME_LEN_MIN),
-                "after double failure recovery, valid POLL accepted");
+    {
+        uint8_t pb[FRAME_LEN_MIN];
+        (void)build_test_frame(pb, 7, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+        ASSERT_TRUE(anchor_twr_rx_handler(pb, FRAME_LEN_MIN),
+                    "after double failure recovery, valid POLL accepted");
+    }
 
     PASS();
 }
@@ -916,6 +958,7 @@ int main(void)
     test_tag_rxenable_failure_on_rejection();
     test_tag_rxenable_failure_recovery_accept_resp();
     test_tag_process_timeout_no_reenable();
+    test_tag_double_rxenable_failure_single_forcetrxoff();
 #else
     printf("=== Anchor Radio Callback Tests ===\n\n");
     test_anchor_wrong_seq_final_rearms();
