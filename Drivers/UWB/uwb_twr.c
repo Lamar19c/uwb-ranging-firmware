@@ -440,7 +440,14 @@ void tag_twr_process(void)
     switch (tag_state) {
 
     case TWR_WAIT_RESP:
-        /* Retry once if previous rearm failed in callback (state unchanged) */
+        /* Check protocol timeout FIRST — expired deadline forbids re-enable */
+        if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_RESP_TIMEOUT_MS) {
+            tag_state = TWR_TIMEOUT;
+            tag_last_state = TWR_WAIT_RESP;
+            tag_recovery_pending = false;
+            break;
+        }
+        /* Retry once if previous rearm failed in callback */
         if (tag_recovery_pending) {
             tag_recovery_pending = false;
             if (enable_rx_immediate()) {
@@ -448,15 +455,16 @@ void tag_twr_process(void)
             } else {
                 tag_twr_error_handler();
             }
-            break;
-        }
-        if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_RESP_TIMEOUT_MS) {
-            tag_state = TWR_TIMEOUT;
-            tag_last_state = TWR_WAIT_RESP;  /* force re-entry */
         }
         break;
 
     case TWR_WAIT_REPORT:
+        if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_REPORT_TIMEOUT_MS) {
+            tag_state = TWR_TIMEOUT;
+            tag_last_state = TWR_WAIT_REPORT;
+            tag_recovery_pending = false;
+            break;
+        }
         if (tag_recovery_pending) {
             tag_recovery_pending = false;
             if (enable_rx_immediate()) {
@@ -464,11 +472,6 @@ void tag_twr_process(void)
             } else {
                 tag_twr_error_handler();
             }
-            break;
-        }
-        if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_REPORT_TIMEOUT_MS) {
-            tag_state = TWR_TIMEOUT;
-            tag_last_state = TWR_WAIT_REPORT;  /* force re-entry */
         }
         break;
 
@@ -774,14 +777,19 @@ void anchor_twr_process(void)
                     anc_rx_enabled = true;
                     anc_rx_start_ms = now;
                 } else {
-                    /* Retry failed: end current exchange, recover to idle listening */
+                    /* Retry failed: force-off once, enter deterministic recovery */
                     if (anc_rx_enabled) {
                         dwt_forcetrxoff();
                         anc_rx_enabled = false;
                     }
+                    /* End current exchange if active; always ensure idle RX is
+                     * rescheduled via the next watchdog cycle (anc_rx_start_ms
+                     * is stale, so watchdog will fire immediately). */
                     if (anc_expecting_final) {
                         anchor_twr_error_handler();
                     }
+                    /* Idle listening: anc_rx_enabled=false, anc_rx_start_ms
+                     * unchanged → watchdog will retry on next process(). */
                 }
                 break;
             }

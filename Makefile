@@ -326,4 +326,4 @@ test: build/test_protocol build/test_radio_tag build/test_radio_anchor
 	@echo "=== Host tests complete ==="
 
 # --- Host test auto-dependency files -----
--include $(wildcard build/test_*.o.d)
+-include $(wildcard build/*.o.d)
