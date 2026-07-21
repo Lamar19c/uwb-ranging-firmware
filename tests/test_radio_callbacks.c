@@ -365,9 +365,9 @@ static void test_anchor_deadline_wraparound_not_expired_process(void)
     anchor_twr_process();
 
     int forctrxoff_before = stub_forcetrxoff_count;
-    /* Advance: (UINT32_MAX - 20) + 49 = UINT32_MAX + 29 -> wraps to 29.
-     * Elapsed = (uint32_t)(29 - (UINT32_MAX - 20)) = 49 < 50, NOT expired. */
-    stub_tick_ms = 29;
+    /* Advance: (UINT32_MAX - 20) + 48 = UINT32_MAX + 28 -> wraps to 28.
+     * Elapsed = (uint32_t)(28 - (UINT32_MAX - 20)) = 48 < 50, NOT expired. */
+    stub_tick_ms = 28;
 
     anchor_twr_process();  /* during-state: anchor_final_wait_expired returns false */
     ASSERT_EQ(stub_forcetrxoff_count, forctrxoff_before,
@@ -514,12 +514,53 @@ static void test_anchor_deadline_wraparound_rearm(void)
 #endif /* ANCHOR_MODE */
 
 /* ==========================================================================
- * Test 6: stub_rxenable_result = DWT_ERROR -> callback does not crash
+ * Test 5E: Anchor — wraparound: re-arm succeeds when elapsed < 50
  * ========================================================================== */
+
+#ifdef ANCHOR_MODE
+
+static void test_anchor_deadline_wraparound_rearm_ok(void)
+{
+    TEST("Anchor re-arm succeeds across 32-bit tick wraparound when elapsed < 50");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    stub_tick_ms = (uint32_t)(UINT32_MAX - 20);
+
+    anchor_twr_init(1);
+    anchor_twr_process();
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    ASSERT_TRUE(anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN), "POLL accepted");
+    anchor_twr_process();
+    anchor_twr_tx_done_handler();
+    anchor_twr_process();
+
+    int rx_before = stub_rxenable_count;
+    /* Advance 48ms: (UINT32_MAX-20)+48 wraps to 28, elapsed = 48 < 50 */
+    stub_tick_ms = 28;
+
+    ASSERT_TRUE(anchor_twr_rearm_rx(),
+                "re-arm should succeed when elapsed < 50 across wraparound");
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "successful re-arm should increment rxenable_count");
+    ASSERT_EQ(stub_rxenable_last_mode, (int)DWT_START_RX_IMMEDIATE,
+              "re-arm should use DWT_START_RX_IMMEDIATE mode");
+
+    PASS();
+}
+
+#endif /* ANCHOR_MODE */
+
+/* ==========================================================================
+ * Test 6: Anchor — rxenable failure in callback, process recovery
+ * ========================================================================== */
+
+#ifdef ANCHOR_MODE
 
 static void test_rxenable_failure(void)
 {
-    TEST("Anchor: rxenable fails in callback -> recovery_pending -> process retries");
+    TEST("Anchor: rxenable fails in callback -> process retries once -> succeeds");
 
     stub_reset_all();
     stub_rxenable_result = (int)DWT_ERROR;
@@ -543,9 +584,10 @@ static void test_rxenable_failure(void)
       dwt_cb_data_t cb = {0}; cb.datalength = (uint16_t)(FRAME_LEN_FULL + FCS_LEN);
       uwb_radio_test_invoke_rx_ok(&cb); }
 
-    /* Callback tried exactly 1 re-arm (failed). No forcetrxoff in callback. */
     ASSERT_EQ(stub_rxenable_count, rx_before + 1,
               "callback should attempt exactly 1 re-arm");
+    ASSERT_EQ(stub_rxenable_last_mode, (int)DWT_START_RX_IMMEDIATE,
+              "re-arm should use DWT_START_RX_IMMEDIATE");
     ASSERT_EQ(stub_forcetrxoff_count, foff_before,
               "callback must NOT call forcetrxoff");
 
@@ -556,12 +598,9 @@ static void test_rxenable_failure(void)
     ASSERT_EQ(stub_rxenable_count, rx_before2 + 1,
               "next process retries rxenable exactly once");
     ASSERT_EQ(stub_forcetrxoff_count, foff_before,
-              "recovery retry NOT call forcetrxoff again");
+              "recovery success should NOT call forcetrxoff again");
 
-    /* Now can accept a valid POLL */
-    stub_reset_all();
-    anchor_twr_init(1);
-    anchor_twr_process();
+    /* After recovery, anchor should accept next valid POLL */
     uint8_t p2[FRAME_LEN_MIN];
     (void)build_test_frame(p2, 5, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
     ASSERT_TRUE(anchor_twr_rx_handler(p2, FRAME_LEN_MIN),
@@ -569,6 +608,8 @@ static void test_rxenable_failure(void)
 
     PASS();
 }
+
+#endif /* ANCHOR_MODE */
 
 /* ==========================================================================
  * Test 7 (Fix 5): TAG — wrong-seq RESP with rxenable failure, no extra TX
@@ -723,10 +764,11 @@ int main(void)
     test_anchor_deadline_wraparound_not_expired_process();
     test_anchor_deadline_wraparound_process();
     test_anchor_deadline_wraparound_rearm();
+    test_anchor_deadline_wraparound_rearm_ok();
     test_anchor_watchdog_rxenable_failure();
     test_anchor_rxenable_recovery();
-#endif
     test_rxenable_failure();
+#endif
 
     printf("\n=== Results: %d/%d passed, %d failed ===\n",
            tests_pass, tests_run, tests_fail);

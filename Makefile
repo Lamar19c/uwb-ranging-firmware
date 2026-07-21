@@ -272,53 +272,58 @@ clean:
 
 # --- Host tests ------------------------------------------------------------
 
-# Common source and header dependencies for test targets
-TEST_COMMON_SRCS := tests/stubs/uwb_stubs.c Drivers/UWB/uwb_twr.c
-TEST_HEADERS := Drivers/UWB/uwb_twr.h Drivers/UWB/uwb_radio.h Drivers/UWB/uwb_protocol.h \
-    tests/stubs/uwb_stubs.h shared/shared_config.h
+# --- Host test compilation flags
+HOST_CFLAGS := -Wall -Wextra -Wconversion -std=c11
+HOST_CFLAGS += -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver
+HOST_LIBS   := -lm
+
+# Protocol test (no role macros)
+build/test_protocol.o: tests/test_protocol.c
+	@mkdir -p build
+	gcc $(HOST_CFLAGS) -MMD -MP -MF $@.d -c -o $@ $<
+
+build/uwb_stubs.o: tests/stubs/uwb_stubs.c
+	gcc $(HOST_CFLAGS) -MMD -MP -MF $@.d -c -o $@ $<
+
+build/uwb_twr_test.o: Drivers/UWB/uwb_twr.c
+	gcc $(HOST_CFLAGS) -MMD -MP -MF $@.d -c -o $@ $<
+
+build/test_protocol: build/test_protocol.o build/uwb_stubs.o build/uwb_twr_test.o
+	@mkdir -p build
+	gcc -o $@ $^ $(HOST_LIBS)
+
+# TAG radio callback test
+build/test_radio_tag_cb.o: tests/test_radio_callbacks.c
+	@mkdir -p build
+	gcc $(HOST_CFLAGS) -DTAG_MODE -DUWB_HOST_TEST -MMD -MP -MF $@.d -c -o $@ $<
+
+build/uwb_radio_tag.o: Drivers/UWB/uwb_radio.c
+	gcc $(HOST_CFLAGS) -DTAG_MODE -DUWB_HOST_TEST -MMD -MP -MF $@.d -c -o $@ $<
+
+build/test_radio_tag: build/test_radio_tag_cb.o build/uwb_stubs.o build/uwb_twr_test.o build/uwb_radio_tag.o
+	@mkdir -p build
+	gcc -o $@ $^ $(HOST_LIBS)
+
+# Anchor radio callback test
+build/test_radio_anchor_cb.o: tests/test_radio_callbacks.c
+	@mkdir -p build
+	gcc $(HOST_CFLAGS) -DANCHOR_MODE -DUWB_HOST_TEST -MMD -MP -MF $@.d -c -o $@ $<
+
+build/uwb_radio_anchor.o: Drivers/UWB/uwb_radio.c
+	gcc $(HOST_CFLAGS) -DANCHOR_MODE -DUWB_HOST_TEST -MMD -MP -MF $@.d -c -o $@ $<
+
+build/test_radio_anchor: build/test_radio_anchor_cb.o build/uwb_stubs.o build/uwb_twr_test.o build/uwb_radio_anchor.o
+	@mkdir -p build
+	gcc -o $@ $^ $(HOST_LIBS)
 
 test: build/test_protocol build/test_radio_tag build/test_radio_anchor
 	@echo "=== Protocol tests ==="
 	build/test_protocol || exit 1
-	@echo ""
 	@echo "=== TAG radio callback tests ==="
 	build/test_radio_tag || exit 1
-	@echo ""
 	@echo "=== Anchor radio callback tests ==="
 	build/test_radio_anchor || exit 1
 	@echo "=== Host tests complete ==="
 
-build/test_protocol: tests/test_protocol.c $(TEST_COMMON_SRCS) $(TEST_HEADERS)
-	@mkdir -p build
-	gcc -Wall -Wextra -Wconversion -std=c11 \
-	    -Itests/stubs -Ishared -IDrivers/UWB \
-	    -MMD -MP -MF build/test_protocol.d \
-	    -o build/test_protocol \
-	    tests/test_protocol.c tests/stubs/uwb_stubs.c \
-	    Drivers/UWB/uwb_twr.c \
-	    -lm
-
-build/test_radio_tag: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Drivers/UWB/uwb_radio.c $(TEST_HEADERS)
-	@mkdir -p build
-	gcc -Wall -Wextra -Wconversion -std=c11 \
-	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
-	    -DTAG_MODE -DUWB_HOST_TEST \
-	    -MMD -MP -MF build/test_radio_tag.d \
-	    -o build/test_radio_tag \
-	    tests/test_radio_callbacks.c tests/stubs/uwb_stubs.c \
-	    Drivers/UWB/uwb_twr.c Drivers/UWB/uwb_radio.c \
-	    -lm
-
-build/test_radio_anchor: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Drivers/UWB/uwb_radio.c $(TEST_HEADERS)
-	@mkdir -p build
-	gcc -Wall -Wextra -Wconversion -std=c11 \
-	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
-	    -DANCHOR_MODE -DUWB_HOST_TEST \
-	    -MMD -MP -MF build/test_radio_anchor.d \
-	    -o build/test_radio_anchor \
-	    tests/test_radio_callbacks.c tests/stubs/uwb_stubs.c \
-	    Drivers/UWB/uwb_twr.c Drivers/UWB/uwb_radio.c \
-	    -lm
-
 # --- Host test auto-dependency files -----
--include $(wildcard build/test_*.d)
+-include $(wildcard build/test_*.o.d)

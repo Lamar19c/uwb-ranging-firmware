@@ -275,6 +275,7 @@ void tag_twr_init(uint16_t tag_addr)
     tag_next_seq            = 0;
     tag_exchange_seq        = 0;
     tag_rx_enabled          = false;
+    tag_recovery_pending    = false;
     tag_active_anchor_addr  = 0;
     tag_expected_seq        = 0;
 }
@@ -439,6 +440,16 @@ void tag_twr_process(void)
     switch (tag_state) {
 
     case TWR_WAIT_RESP:
+        /* Retry once if previous rearm failed in callback (state unchanged) */
+        if (tag_recovery_pending) {
+            tag_recovery_pending = false;
+            if (enable_rx_immediate()) {
+                tag_rx_enabled = true;
+            } else {
+                tag_twr_error_handler();
+            }
+            break;
+        }
         if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_RESP_TIMEOUT_MS) {
             tag_state = TWR_TIMEOUT;
             tag_last_state = TWR_WAIT_RESP;  /* force re-entry */
@@ -446,6 +457,15 @@ void tag_twr_process(void)
         break;
 
     case TWR_WAIT_REPORT:
+        if (tag_recovery_pending) {
+            tag_recovery_pending = false;
+            if (enable_rx_immediate()) {
+                tag_rx_enabled = true;
+            } else {
+                tag_twr_error_handler();
+            }
+            break;
+        }
         if (dw3000_port_tick_ms() - tag_timeout_start_ms >= TAG_REPORT_TIMEOUT_MS) {
             tag_state = TWR_TIMEOUT;
             tag_last_state = TWR_WAIT_REPORT;  /* force re-entry */
@@ -630,6 +650,7 @@ void anchor_twr_init(uint8_t anchor_id)
     anc_expected_seq        = 0;
     anc_my_addr             = my_addr;
     anc_rx_enabled          = false;
+    anc_recovery_pending    = false;
     anc_final_wait_start_ms = 0;
 }
 
@@ -752,8 +773,16 @@ void anchor_twr_process(void)
                 if (enable_rx_immediate()) {
                     anc_rx_enabled = true;
                     anc_rx_start_ms = now;
+                } else {
+                    /* Retry failed: end current exchange, recover to idle listening */
+                    if (anc_rx_enabled) {
+                        dwt_forcetrxoff();
+                        anc_rx_enabled = false;
+                    }
+                    if (anc_expecting_final) {
+                        anchor_twr_error_handler();
+                    }
                 }
-                /* On failure: anc_rx_enabled stays false */
                 break;
             }
             /* RX watchdog: force TRX off + re-enable RX every 100 ms */
