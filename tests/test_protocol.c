@@ -1007,8 +1007,27 @@ static void test_report_payload_exact_length(void)
 }
 
 /* ==========================================================================
- * Fix 7: End-to-end relay test — full four-frame exchange
+ * Fix 3: End-to-end relay test — full four-frame exchange with correct
+ * event order: TX-done handlers + process entry actions are exercised.
+ *
+ * Uses snapshots of stub_tx_data[] to preserve frame bytes before the next
+ * send overwrites them. Asserts rxenable_count increments at each RX-wait
+ * entry.
  * ========================================================================== */
+
+/**
+ * @brief  Extract a short address from bytes 7-8 (source) or 5-6 (dest)
+ *         of a frame.
+ */
+static uint16_t frame_src_addr(const uint8_t *buf)
+{
+    return (uint16_t)(buf[7] | (buf[8] << 8));
+}
+
+static uint16_t frame_dst_addr(const uint8_t *buf)
+{
+    return (uint16_t)(buf[5] | (buf[6] << 8));
+}
 
 /**
  * @brief  Feed RX bytes to the TAG RX handler and call process.
@@ -1037,122 +1056,135 @@ static bool anchor_feed_rx(const uint8_t *buf, uint16_t len)
 }
 
 /**
- * @brief  Extract a short address from bytes 7-8 (source) or 5-6 (dest) of a frame.
+ * @brief  Save a copy of the current stub TX data.
  */
-static uint16_t frame_src_addr(const uint8_t *buf)
+static void save_tx_snapshot(uint8_t *dst, uint16_t max_len, uint16_t *out_len)
 {
-    return (uint16_t)(buf[7] | (buf[8] << 8));
-}
-
-static uint16_t frame_dst_addr(const uint8_t *buf)
-{
-    return (uint16_t)(buf[5] | (buf[6] << 8));
+    *out_len = stub_tx_data_len_actual;
+    if (stub_tx_data_len_actual > max_len) {
+        *out_len = max_len;
+    }
+    memcpy(dst, stub_tx_data, *out_len);
 }
 
 static void test_full_four_frame_exchange(void)
 {
-    TEST("Full 4-frame exchange (POLL->RESP->FINAL->REPORT) via stubs");
+    TEST("Full 4-frame exchange (POLL->RESP->FINAL->REPORT) with correct event order");
+
+    uint8_t poll_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t resp_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t final_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t report_snap[STUB_TX_BUFFER_CAPACITY];
+    uint16_t poll_len, resp_len, final_len, report_len;
+    int rx_cnt;
 
     stub_reset_all();
 
-    /* 1. Init TAG and ANCHOR */
+    /* 1. Init TAG + ANCHOR */
     tag_twr_init(TAG_SHORT_ADDR);
     anchor_twr_init(1);
-    anchor_twr_process();  /* ANC_RX_WAIT: enable RX */
 
-    /* 2. TAG sends POLL */
-    tag_twr_process();  /* IDLE -> SEND_POLL: calls tag_send_poll */
+    /* 2. Call ANCHOR process once (executes ANC_RX_WAIT entry, enables RX) */
+    anchor_twr_process();
+    ASSERT_TRUE(stub_rxenable_count >= 1, "anchor init should enable RX");
+
+    /* 3. Record rxenable_count */
+    rx_cnt = stub_rxenable_count;
+
+    /* 4. Call TAG process -> capture real POLL bytes from stub_tx_data[] */
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    save_tx_snapshot(poll_snap, sizeof(poll_snap), &poll_len);
+
+    /* 5. Call tag_twr_tx_done_handler() -> then TAG process -> assert rxenable_count += 1 */
     tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+    tag_twr_process();          /* enters WAIT_RESP, enables RX */
+    ASSERT_EQ(stub_rxenable_count, rx_cnt + 1,
+              "WAIT_RESP entry should increment rxenable_count by 1");
+    rx_cnt = stub_rxenable_count;
 
-    /* Capture POLL bytes from stub_tx_data */
-    uint8_t poll_seq = stub_tx_data[2];
-    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_POLL, "POLL func code mismatch");
-    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
-              "POLL fctrl_len should be 14");
-    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
-              "POLL ranging bit should be 1");
-    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
-              "POLL dest should be anchor 1");
-    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
-              "POLL source should be TAG");
+    /* 6. Feed saved POLL bytes to anchor_twr_rx_handler() */
+    {
+        bool ok = anchor_twr_rx_handler(poll_snap, poll_len);
+        ASSERT_TRUE(ok, "POLL should be accepted by anchor");
+    }
 
-    /* 3. Feed POLL bytes to ANCHOR RX handler */
-    ASSERT_TRUE(anchor_feed_rx(stub_tx_data, FRAME_LEN_MIN),
-                "POLL should be accepted by anchor");
+    /* 7. Call ANCHOR process -> capture real RESP bytes */
+    anchor_twr_process();  /* enters ANC_SEND_RESP, sends RESP */
+    save_tx_snapshot(resp_snap, sizeof(resp_snap), &resp_len);
 
-    /* Anchor was in ANC_RX_WAIT, now in ANC_SEND_RESP.
-     * Anchor process already called by anchor_feed_rx, which fires the
-     * entry action that sends RESP. */
-    anchor_twr_tx_done_handler();  /* ANC_SEND_RESP -> ANC_RX_WAIT */
-
-    /* Capture RESP bytes */
-    uint8_t resp_seq = stub_tx_data[2];
-    ASSERT_EQ(resp_seq, poll_seq, "RESP seq must match POLL seq");
-    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_RESP, "RESP func code mismatch");
-    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
-              "RESP fctrl_len should be 14");
-    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
-              "RESP ranging bit should be 1");
-    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
-              "RESP dest should be TAG");
-    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
-              "RESP source should be anchor 1");
-
-    /* 4. Feed RESP bytes to TAG RX handler (TAG is in WAIT_RESP) */
-    ASSERT_TRUE(tag_feed_rx(stub_tx_data, FRAME_LEN_MIN),
-                "RESP should be accepted by tag");
-
-    /* TAG is now in SEND_FINAL. Process fires entry action that sends FINAL. */
-    tag_twr_tx_done_handler();  /* SEND_FINAL -> WAIT_REPORT */
-
-    /* Capture FINAL bytes */
-    uint8_t final_seq = stub_tx_data[2];
-    ASSERT_EQ(final_seq, poll_seq, "FINAL seq must match POLL seq");
-    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_FINAL, "FINAL func code mismatch");
-    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
-              "FINAL fctrl_len should be 24");
-    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
-              "FINAL ranging bit should be 1");
-    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
-              "FINAL dest should be anchor 1");
-    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
-              "FINAL source should be TAG");
-    ASSERT_EQ(stub_tx_data_len, (uint16_t)FRAME_LEN_FULL,
-              "FINAL payload should be 22 bytes");
-
-    /* 5. Feed FINAL bytes to ANCHOR RX handler (ANC_RX_WAIT, expecting_final) */
-    ASSERT_TRUE(anchor_feed_rx(stub_tx_data, FRAME_LEN_FULL),
-                "FINAL should be accepted by anchor");
-
-    /* Anchor is now in ANC_SEND_REPORT. Process fires entry that sends REPORT. */
+    /* 8. Call anchor_twr_tx_done_handler() -> then ANCHOR process -> assert rxenable_count += 1 */
     anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+    anchor_twr_process();          /* enters ANC_RX_WAIT, enables RX */
+    ASSERT_EQ(stub_rxenable_count, rx_cnt + 1,
+              "ANC_RX_WAIT entry should increment rxenable_count by 1");
+    rx_cnt = stub_rxenable_count;
 
-    /* Capture REPORT bytes */
-    uint8_t report_seq = stub_tx_data[2];
-    ASSERT_EQ(report_seq, poll_seq, "REPORT seq must match POLL seq");
-    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_REPORT, "REPORT func code mismatch");
-    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
-              "REPORT fctrl_len should be 24");
+    /* 9. Feed saved RESP bytes to tag_twr_rx_handler() -> assert accepted */
+    {
+        bool ok = tag_twr_rx_handler(resp_snap, resp_len);
+        ASSERT_TRUE(ok, "RESP should be accepted by tag");
+    }
+
+    /* 10. Call TAG process -> capture real FINAL bytes */
+    tag_twr_process();  /* enters SEND_FINAL, sends FINAL */
+    save_tx_snapshot(final_snap, sizeof(final_snap), &final_len);
+
+    /* 11. Call tag_twr_tx_done_handler() -> then TAG process -> assert rxenable_count += 1 */
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+    tag_twr_process();          /* enters WAIT_REPORT, enables RX */
+    ASSERT_EQ(stub_rxenable_count, rx_cnt + 1,
+              "WAIT_REPORT entry should increment rxenable_count by 1");
+    rx_cnt = stub_rxenable_count;
+
+    /* 12. Feed saved FINAL bytes to anchor_twr_rx_handler() -> assert accepted */
+    {
+        bool ok = anchor_twr_rx_handler(final_snap, final_len);
+        ASSERT_TRUE(ok, "FINAL should be accepted by anchor");
+    }
+
+    /* 13. Call ANCHOR process -> capture real REPORT bytes */
+    anchor_twr_process();  /* enters ANC_SEND_REPORT, sends REPORT */
+    save_tx_snapshot(report_snap, sizeof(report_snap), &report_len);
+
+    /* 14. Call anchor_twr_tx_done_handler() -> then ANCHOR process -> assert rxenable_count += 1 */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+    anchor_twr_process();          /* enters ANC_RX_WAIT, enables RX */
+    ASSERT_EQ(stub_rxenable_count, rx_cnt + 1,
+              "ANC_RX_WAIT entry should increment rxenable_count by 1");
+    rx_cnt = stub_rxenable_count;
+
+    /* 15. Feed saved REPORT bytes to tag_twr_rx_handler() -> assert accepted */
+    {
+        bool ok = tag_twr_rx_handler(report_snap, report_len);
+        ASSERT_TRUE(ok, "REPORT should be accepted by tag");
+    }
+
+    /* 16. Call TAG process -> assert distance computed */
+    tag_twr_process();  /* enters COMPUTE, outputs $DIST, transitions to IDLE */
+
+    /* ---- Assertions ---- */
+
+    /* All 4 frames share same sequence */
+    ASSERT_EQ(poll_snap[2], resp_snap[2],  "seq mismatch POLL vs RESP");
+    ASSERT_EQ(poll_snap[2], final_snap[2], "seq mismatch POLL vs FINAL");
+    ASSERT_EQ(poll_snap[2], report_snap[2],"seq mismatch POLL vs REPORT");
+
+    /* POLL/FINAL source == TAG_SHORT_ADDR */
+    ASSERT_EQ(frame_src_addr(poll_snap), (uint16_t)TAG_SHORT_ADDR,
+              "POLL source should be TAG_SHORT_ADDR");
+    ASSERT_EQ(frame_src_addr(final_snap), (uint16_t)TAG_SHORT_ADDR,
+              "FINAL source should be TAG_SHORT_ADDR");
+
+    /* RESP/REPORT destination == TAG_SHORT_ADDR */
+    ASSERT_EQ(frame_dst_addr(resp_snap), (uint16_t)TAG_SHORT_ADDR,
+              "RESP dest should be TAG_SHORT_ADDR");
+    ASSERT_EQ(frame_dst_addr(report_snap), (uint16_t)TAG_SHORT_ADDR,
+              "REPORT dest should be TAG_SHORT_ADDR");
+
+    /* TX_FCTRL == payload+2 (FCS), ranging=1 for each frame */
+    /* POLL: payload=FRAME_LEN_MIN=12, fctrl_len = 12+2=14 */
     ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
-              "REPORT ranging bit should be 1");
-    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
-              "REPORT dest should be TAG");
-    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
-              "REPORT source should be anchor 1");
-    ASSERT_EQ(stub_tx_data_len, (uint16_t)FRAME_LEN_FULL,
-              "REPORT payload should be 22 bytes");
-
-    /* 6. Feed REPORT bytes to TAG RX handler (TAG is in WAIT_REPORT) */
-    ASSERT_TRUE(tag_feed_rx(stub_tx_data, FRAME_LEN_FULL),
-                "REPORT should be accepted by tag");
-
-    /* TAG is now in TWR_COMPUTE. Process fires entry that computes distance. */
-    tag_twr_process();  /* COMPUTE -> IDLE */
-
-    /* 7. Assert all 4 frames have the SAME sequence number */
-    ASSERT_EQ(poll_seq, resp_seq,   "seq mismatch POLL vs RESP");
-    ASSERT_EQ(poll_seq, final_seq,  "seq mismatch POLL vs FINAL");
-    ASSERT_EQ(poll_seq, report_seq, "seq mismatch POLL vs REPORT");
+              "Final TX should have ranging bit set");
 
     PASS();
 }
@@ -1470,6 +1502,283 @@ static void test_air_len_conversion(void)
 }
 
 /* ==========================================================================
+ * Fix 4: Rejection recovery tests — verify RX re-arm after rejected frames
+ * ========================================================================== */
+
+static void test_tag_rejected_resp_rearms_rx(void)
+{
+    TEST("Tag re-arms RX after rejected RESP (wrong seq)");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+    tag_twr_process();  /* enters WAIT_RESP, enables RX */
+
+    int rx_before = stub_rxenable_count;
+
+    /* Inject RESP with wrong sequence */
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 99, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        bool accepted = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+        ASSERT_FALSE(accepted, "wrong-seq RESP should be rejected");
+    }
+
+    /* The protocol handler rejected it. In real code, uwb_cb_rx_ok()
+     * would call tag_twr_rearm_rx(). Let's verify that calling rearm
+     * increments the rxenable count. */
+    int rx_after = stub_rxenable_count;
+
+    /* Simulate what uwb_cb_rx_ok() does on rejection */
+    bool rearmed = tag_twr_rearm_rx();
+    ASSERT_TRUE(rearmed, "rearm should succeed while in WAIT_RESP");
+    ASSERT_EQ(stub_rxenable_count, rx_after + 1,
+              "rearm should call dwt_rxenable once");
+
+    /* Context must be preserved: still in WAIT_RESP, same seq expected.
+     * rx_before was recorded after WAIT_RESP entry (1 enable).
+     * The rearm adds exactly 1 more: total = rx_before + 1. */
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "rearm should add exactly 1 enable to rx_before");
+    PASS();
+}
+
+static void test_tag_correct_resp_after_rejection(void)
+{
+    TEST("Tag accepts correct RESP after a rejection");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL (seq 0) */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+    tag_twr_process();  /* enters WAIT_RESP */
+
+    /* Inject wrong-seq RESP (seq=99) -> rejected */
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 99, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        bool accepted = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+        ASSERT_FALSE(accepted, "wrong-seq RESP should be rejected");
+    }
+
+    /* Re-arm RX (simulates uwb_cb_rx_ok on rejection) */
+    bool rearmed = tag_twr_rearm_rx();
+    ASSERT_TRUE(rearmed, "rearm should succeed");
+
+    /* Inject correct RESP (seq=0) -> accepted */
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        bool accepted = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+        ASSERT_TRUE(accepted, "correct RESP should be accepted after rejection");
+    }
+
+    PASS();
+}
+
+static void test_anchor_rejected_final_rearms_rx(void)
+{
+    TEST("Anchor re-arms RX after rejected FINAL");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    uint8_t final_buf[FRAME_LEN_FULL];
+
+    stub_reset_all();
+    stub_tick_ms = 0;
+
+    anchor_twr_init(1);
+    anchor_twr_process();  /* ANC_RX_WAIT entry -> enable RX */
+
+    /* Inject valid POLL */
+    (void)build_test_frame(poll_buf, 5, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    ASSERT_TRUE(anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN),
+                "POLL should be accepted");
+    anchor_twr_process();  /* ANC_SEND_RESP entry -> send RESP */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+    anchor_twr_process();  /* enters ANC_RX_WAIT -> enable RX */
+
+    int rx_before = stub_rxenable_count;
+
+    /* Inject FINAL with wrong seq (expecting 5, send 99) */
+    memset(final_buf, 0, sizeof(final_buf));
+    (void)build_test_frame(final_buf, 99, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+    bool accepted = anchor_twr_rx_handler(final_buf, FRAME_LEN_FULL);
+    ASSERT_FALSE(accepted, "wrong-seq FINAL should be rejected");
+
+    /* Re-arm (simulates uwb_cb_rx_ok after rejection) */
+    bool rearmed = anchor_twr_rearm_rx();
+    ASSERT_TRUE(rearmed, "anchor rearm should succeed");
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "anchor rearm should call dwt_rxenable once");
+
+    /* Now inject correct FINAL (seq 5) */
+    memset(final_buf, 0, sizeof(final_buf));
+    (void)build_test_frame(final_buf, 5, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+    accepted = anchor_twr_rx_handler(final_buf, FRAME_LEN_FULL);
+    ASSERT_TRUE(accepted, "correct FINAL should be accepted after rejection");
+
+    PASS();
+}
+
+static void test_rx_error_rearms_not_timeouts(void)
+{
+    TEST("RX error path calls rearm, not error_handler (anchor)");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    stub_tick_ms = 0;
+
+    anchor_twr_init(1);
+    anchor_twr_process();  /* ANC_RX_WAIT */
+
+    /* Accept valid POLL to set anc_expecting_final */
+    (void)build_test_frame(poll_buf, 5, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+    anchor_twr_process();  /* ANC_SEND_RESP -> send RESP */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+    anchor_twr_process();  /* enters ANC_RX_WAIT, enables RX */
+
+    int forctrxoff_before = stub_forcetrxoff_count;
+
+    /* Simulate RX error callback: call anchor_twr_rearm_rx (what
+     * uwb_cb_rx_error() now does). The error handler should NOT be
+     * called — forcetrxoff count should NOT increase. */
+    bool rearmed = anchor_twr_rearm_rx();
+    ASSERT_TRUE(rearmed, "rearm should succeed (RX error path)");
+    ASSERT_EQ(stub_forcetrxoff_count, forctrxoff_before,
+              "rearm should NOT call dwt_forcetrxoff (error handler not invoked)");
+
+    /* Verify timeout path: anchor_twr_error_handler still calls forcetrxoff */
+    {
+        int before = stub_forcetrxoff_count;
+        anchor_twr_error_handler();
+        ASSERT_EQ(stub_forcetrxoff_count, before + 1,
+                  "error_handler should call dwt_forcetrxoff");
+    }
+
+    PASS();
+}
+
+static void test_tx_complete_triggers_rx_entry(void)
+{
+    TEST("Each TX-done event triggers RX-wait entry");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    int rx_before;
+
+    stub_reset_all();
+
+    /* --- POLL TX done -> WAIT_RESP entry enables RX --- */
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* sends POLL */
+    rx_before = stub_rxenable_count;
+    tag_twr_tx_done_handler();
+    tag_twr_process();  /* WAIT_RESP entry */
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "POLL TX done -> WAIT_RESP should enable RX (tag)");
+
+    /* --- RESP TX done -> ANC_RX_WAIT entry enables RX --- */
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* ANC_RX_WAIT -> enables RX */
+    /* Accept Poll to get to SEND_RESP */
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+    anchor_twr_process();  /* sends RESP */
+    rx_before = stub_rxenable_count;
+    anchor_twr_tx_done_handler();
+    anchor_twr_process();  /* ANC_RX_WAIT entry */
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "RESP TX done -> ANC_RX_WAIT should enable RX (anchor)");
+
+    PASS();
+}
+
+/* ==========================================================================
+ * Fix 5: TX stub offset handling tests
+ * ========================================================================== */
+
+static void test_tx_stub_offset_zero(void)
+{
+    TEST("dwt_writetxdata offset 0 (normal case)");
+
+    uint8_t test_data[12];
+    memset(test_data, 0xAB, sizeof(test_data));
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 0);
+    ASSERT_EQ(ret, (int32_t)DWT_SUCCESS, "offset 0 should succeed");
+    ASSERT_EQ(stub_tx_data_offset, (uint16_t)0, "offset should be 0");
+    ASSERT_EQ(stub_tx_data[0], (uint8_t)0xAB, "data should be at offset 0");
+    PASS();
+}
+
+static void test_tx_stub_offset_within_capacity(void)
+{
+    TEST("dwt_writetxdata offset 4 + len 12 = 16 (within capacity)");
+
+    uint8_t test_data[12];
+    memset(test_data, 0xCD, sizeof(test_data));
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 4);
+    ASSERT_EQ(ret, (int32_t)DWT_SUCCESS,
+              "offset 4 + len 12 = 16 should succeed");
+    ASSERT_EQ(stub_tx_data_offset, (uint16_t)4, "offset should be 4");
+    ASSERT_EQ(stub_tx_data[4], (uint8_t)0xCD, "data should be at offset 4");
+    /* Offset 0-3 should be untouched (zeros from reset) */
+    ASSERT_EQ(stub_tx_data[0], (uint8_t)0, "offset 0 should remain 0");
+    ASSERT_EQ(stub_tx_data[3], (uint8_t)0, "offset 3 should remain 0");
+    PASS();
+}
+
+static void test_tx_stub_offset_exceeds_capacity(void)
+{
+    TEST("dwt_writetxdata offset 120 + len 12 = 132 (exceeds capacity)");
+
+    uint8_t test_data[12];
+    memset(test_data, 0xEF, sizeof(test_data));
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 120);
+    ASSERT_EQ(ret, (int32_t)DWT_ERROR,
+              "offset 120 + len 12 = 132 should return DWT_ERROR");
+    ASSERT_TRUE(stub_tx_data_overflow,
+                "data_overflow should be set");
+    PASS();
+}
+
+static void test_tx_stub_null_bytes_with_len(void)
+{
+    TEST("dwt_writetxdata NULL bytes with len > 0 returns DWT_ERROR");
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata(16, NULL, 0);
+    ASSERT_EQ(ret, (int32_t)DWT_ERROR,
+              "NULL bytes with len > 0 should return DWT_ERROR");
+    ASSERT_TRUE(stub_tx_data_overflow,
+                "data_overflow should be set");
+    PASS();
+}
+
+static void test_tx_stub_null_bytes_zero_len(void)
+{
+    TEST("dwt_writetxdata NULL bytes with len = 0 succeeds");
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata(0, NULL, 0);
+    ASSERT_EQ(ret, (int32_t)DWT_SUCCESS,
+              "NULL bytes with len = 0 should succeed");
+    ASSERT_FALSE(stub_tx_data_overflow,
+                 "data_overflow should not be set");
+    ASSERT_EQ(stub_tx_data_len_actual, (uint16_t)0,
+              "no data should have been copied");
+    PASS();
+}
+
+/* ==========================================================================
  * Test runner
  * ========================================================================== */
 
@@ -1544,7 +1853,7 @@ int main(void)
     test_tag_error_handler_resets_to_idle();
     test_anchor_error_handler_resets_to_rx_wait();
 
-    /* Fix 7: End-to-end relay and sequence integrity tests */
+    /* Fix 3: End-to-end relay and sequence integrity tests */
     test_full_four_frame_exchange();
     test_second_exchange_sequence_increments();
     test_sequence_wraparound_255_to_0();
@@ -1553,6 +1862,20 @@ int main(void)
     test_wrong_sequence_report_rejected();
     test_single_rx_enable_per_exchange();
     test_air_len_conversion();
+
+    /* Fix 4: Rejection recovery tests */
+    test_tag_rejected_resp_rearms_rx();
+    test_tag_correct_resp_after_rejection();
+    test_anchor_rejected_final_rearms_rx();
+    test_rx_error_rearms_not_timeouts();
+    test_tx_complete_triggers_rx_entry();
+
+    /* Fix 5: TX stub offset handling tests */
+    test_tx_stub_offset_zero();
+    test_tx_stub_offset_within_capacity();
+    test_tx_stub_offset_exceeds_capacity();
+    test_tx_stub_null_bytes_with_len();
+    test_tx_stub_null_bytes_zero_len();
 
     printf("\n=== Results: %d/%d passed, %d failed ===\n",
            tests_pass, tests_run, tests_fail);

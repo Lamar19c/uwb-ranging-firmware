@@ -115,6 +115,11 @@ static void uwb_cb_tx_done(const dwt_cb_data_t *cb_data)
 
 /**
  * @brief  RX-good callback: read frame from DW3000 buffer, dispatch to TWR FSM.
+ *
+ * IMPORTANT: The DW3000 ISR does NOT automatically re-enable RX after a
+ * frame arrives. If this callback does not accept the frame (wrong sequence,
+ * wrong source, etc.), we MUST re-arm the receiver or the next frame will
+ * never arrive.
  */
 static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
 {
@@ -125,15 +130,32 @@ static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
     /* Strip FCS and validate payload fits our buffer */
     if (!uwb_radio_air_len_to_payload(datalen, (uint16_t)sizeof(rx_buf),
                                       &payload_len)) {
+#ifdef TAG_MODE
+        tag_twr_rearm_rx();
+#else
+        anchor_twr_rearm_rx();
+#endif
         return;
     }
 
     dwt_readrxdata(rx_buf, payload_len, 0);
 
 #ifdef TAG_MODE
-    tag_twr_rx_handler(rx_buf, payload_len);
+    {
+        bool accepted = tag_twr_rx_handler(rx_buf, payload_len);
+        if (!accepted) {
+            tag_twr_rearm_rx();
+        }
+        /* If accepted, don't rearm — the next state entry will enable RX */
+    }
 #else
-    anchor_twr_rx_handler(rx_buf, payload_len);
+    {
+        bool accepted = anchor_twr_rx_handler(rx_buf, payload_len);
+        if (!accepted) {
+            anchor_twr_rearm_rx();
+        }
+        /* If accepted, don't rearm — the next state entry will enable RX */
+    }
 #endif
 }
 
@@ -151,15 +173,20 @@ static void uwb_cb_rx_timeout(const dwt_cb_data_t *cb_data)
 }
 
 /**
- * @brief  RX-error callback: same recovery as timeout.
+ * @brief  RX-error callback: re-arm RX without triggering protocol timeout.
+ *
+ * Unlike RX timeout (which means no frame arrived at all), an RX error means
+ * the radio received something (ARFE, FCS error, etc.). We keep the exchange
+ * context intact and re-arm the receiver — the software deadline will catch
+ * a true stall.
  */
 static void uwb_cb_rx_error(const dwt_cb_data_t *cb_data)
 {
     (void)cb_data;
 #ifdef TAG_MODE
-    tag_twr_error_handler();
+    tag_twr_rearm_rx();
 #else
-    anchor_twr_error_handler();
+    anchor_twr_rearm_rx();
 #endif
 }
 

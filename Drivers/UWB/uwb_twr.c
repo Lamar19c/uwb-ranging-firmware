@@ -35,6 +35,9 @@
 /** Anchor RX watchdog: force TRX-off + re-enable RX after this many ms. */
 #define ANC_RX_WATCHDOG_MS    100u
 
+/** Anchor final-wait deadline: max time from Poll accept to Final arrival. */
+#define ANC_FINAL_DEADLINE_MS  50u
+
 /** Tag report-wait timeout (matches per-anchor deadline). */
 #define TAG_REPORT_TIMEOUT_MS  ((uint32_t)PER_ANCHOR_DEADLINE_MS)
 
@@ -163,6 +166,9 @@ float twr_compute_distance(uint32_t poll_tx, uint32_t resp_rx, uint32_t final_tx
  * TAG STATE MACHINE
  * ========================================================================== */
 
+/** Tag runtime short address (set by tag_twr_init, default TAG_SHORT_ADDR). */
+static uint16_t tag_my_addr = TAG_SHORT_ADDR;
+
 /** Anchor index being ranged (0-based, 0..ANCHOR_COUNT-1). */
 static uint8_t  tag_curr_anchor = 0;
 
@@ -217,7 +223,7 @@ static void tag_send_poll(void)
     /* One exchange = one sequence number (shared across POLL + FINAL). */
     tag_exchange_seq = tag_next_seq++;
     uint8_t len = build_addressed_frame(tx_buf, tag_exchange_seq, FC_POLL,
-                                        dst, TAG_SHORT_ADDR);
+                                        dst, tag_my_addr);
 
     /* Save exchange context for incoming frame validation */
     tag_active_anchor_addr = dst;
@@ -246,6 +252,7 @@ void tag_twr_init(uint16_t tag_addr)
     dwt_configureframefilter(DWT_FF_ENABLE_802_15_4, DWT_FF_DATA_EN);
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
+    tag_my_addr             = tag_addr;
     tag_curr_anchor         = 0;
     tag_state               = TWR_IDLE;
     tag_last_state          = TWR_TIMEOUT;  /* force re-entry on 1st process call */
@@ -310,7 +317,7 @@ void tag_twr_process(void)
 
                 uint8_t  tx_buf[FRAME_LEN_FULL];
                 uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                (void)build_addressed_frame(tx_buf, tag_exchange_seq, FC_FINAL, dst, TAG_SHORT_ADDR);
+                (void)build_addressed_frame(tx_buf, tag_exchange_seq, FC_FINAL, dst, tag_my_addr);
 
                 uwb_pack_ts(tx_buf, TS_POLL_TX_IDX,  tag_poll_tx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_RX_IDX,  tag_resp_rx_ts);
@@ -543,6 +550,7 @@ static uint32_t anc_final_rx_ts = 0;
 
 /* ---- RX watchdog & exchange state ---- */
 static uint32_t anc_rx_start_ms = 0;
+static uint32_t anc_final_deadline_ms = 0;    /* deadline for Final after Poll accept */
 static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
 
 /* ---- Exchange context — validated across Poll/Final ---- */
@@ -599,7 +607,7 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_poll_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_MIN];
-                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
+                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_RESP, anc_tag_addr, anc_my_addr);
 
                 if (dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0) != DWT_SUCCESS) {
                     anchor_twr_error_handler();
@@ -635,7 +643,7 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_final_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_FULL];
-                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_REPORT, TAG_SHORT_ADDR, anc_my_addr);
+                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_REPORT, anc_tag_addr, anc_my_addr);
 
                 uwb_pack_ts(tx_buf, TS_POLL_RX_IDX,  anc_poll_rx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_TX_IDX,  anc_resp_tx_ts);
@@ -711,6 +719,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
             anc_expected_seq  = anc_exchange_seq;
             anc_state      = ANC_SEND_RESP;
             anc_last_state = ANC_RX_WAIT;
+            anc_final_deadline_ms = dw3000_port_tick_ms() + ANC_FINAL_DEADLINE_MS;
             anc_expecting_final = true;  /* now ready to accept the Final */
             return true;
 
@@ -769,7 +778,54 @@ void anchor_twr_tx_done_handler(void)
 }
 
 /* ==========================================================================
- * Error handlers — called from uwb_radio_process_irq on RX error/timeout
+ * RX re-arm — called when a frame arrives but is rejected, or on RX error
+ *
+ * The DW3000 driver ISR does NOT automatically re-enable the receiver after
+ * a frame arrives. These functions re-arm RX without changing the exchange
+ * context (sequence, expected address) or resetting the software deadline.
+ * ========================================================================== */
+
+bool tag_twr_rearm_rx(void)
+{
+    if (tag_state == TWR_WAIT_RESP) {
+        if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_RESP_TIMEOUT_MS) {
+            dwt_rxenable(DWT_START_RX_IMMEDIATE);
+            return true;
+        }
+        return false;
+    }
+    if (tag_state == TWR_WAIT_REPORT) {
+        if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_REPORT_TIMEOUT_MS) {
+            dwt_rxenable(DWT_START_RX_IMMEDIATE);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool anchor_twr_rearm_rx(void)
+{
+    if (anc_state != ANC_RX_WAIT) {
+        return false;
+    }
+
+    /* If waiting for Final and the per-exchange deadline has expired,
+     * enter timeout recovery instead of re-arming. */
+    if (anc_expecting_final) {
+        if (dw3000_port_tick_ms() >= anc_final_deadline_ms) {
+            anchor_twr_error_handler();
+            return false;
+        }
+    }
+
+    dwt_rxenable(DWT_START_RX_IMMEDIATE);
+    return true;
+}
+
+/* ==========================================================================
+ * Error handlers — called from uwb_radio_process_irq on RX timeout only
+ * (RX errors use the rearm functions above, not these handlers)
  * ========================================================================== */
 
 void tag_twr_error_handler(void)

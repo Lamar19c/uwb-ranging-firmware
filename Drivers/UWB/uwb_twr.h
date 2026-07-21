@@ -113,6 +113,20 @@ void tag_twr_error_handler(void);
 /** Notify the anchor FSM of an RX error/timeout — triggers recovery. */
 void anchor_twr_error_handler(void);
 
+/**
+ * @brief  Re-arm RX after a frame was rejected by the protocol layer.
+ *
+ * This is critical because the DW3000 driver ISR does NOT automatically
+ * re-enable the receiver. Once a frame arrives (even if rejected), RX
+ * stops.  Call this from uwb_cb_rx_ok() when the TWR handler returns false
+ * and from uwb_cb_rx_error() to keep the receiver alive.
+ *
+ * @return true if RX was re-armed, false if not in an RX-wait state or
+ *         the software deadline has expired.
+ */
+bool tag_twr_rearm_rx(void);
+bool anchor_twr_rearm_rx(void);
+
 /* ==========================================================================
  * Shared distance computation
  * ========================================================================== */

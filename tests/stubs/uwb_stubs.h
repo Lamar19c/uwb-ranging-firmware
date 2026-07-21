@@ -81,6 +81,9 @@ extern bool     stub_tx_data_overflow;
 /* ---- dwt_starttx recorded mode ---- */
 extern uint8_t  stub_starttx_mode;
 
+/* ---- dwt_rxenable call counter ---- */
+extern int      stub_rxenable_count;
+
 /* ---- dwt_forcetrxoff call counter ---- */
 extern int      stub_forcetrxoff_count;
 

@@ -47,6 +47,8 @@ bool     stub_tx_data_overflow   = false;
 
 uint8_t  stub_starttx_mode      = 0;
 
+int      stub_rxenable_count    = 0;
+
 int      stub_forcetrxoff_count = 0;
 
 const dwt_callbacks_s *stub_callbacks_ptr = NULL;
@@ -95,6 +97,8 @@ void stub_reset_all(void)
     stub_tx_data_overflow   = false;
 
     stub_starttx_mode       = 0;
+
+    stub_rxenable_count     = 0;
 
     stub_forcetrxoff_count  = 0;
 
@@ -150,17 +154,37 @@ int32_t dwt_writetxdata(uint16_t txDataLength, uint8_t *txDataBytes,
     stub_tx_data_offset = txBufferOffset;
     stub_tx_data_call_count++;
 
-    if (txDataLength > (uint16_t)STUB_TX_BUFFER_CAPACITY) {
+    /* NULL buffer with non-zero length is an error */
+    if (txDataBytes == NULL && txDataLength > 0) {
         stub_tx_data_overflow = true;
-        return 0;
+        return (int32_t)DWT_ERROR;
     }
 
-    if (txDataBytes != NULL) {
-        memcpy(stub_tx_data, txDataBytes, txDataLength);
+    /* Check 16-bit overflow on offset + length */
+    {
+        uint32_t total = (uint32_t)txBufferOffset + (uint32_t)txDataLength;
+        if (total > 0xFFFFu) {
+            stub_tx_data_overflow = true;
+            return (int32_t)DWT_ERROR;
+        }
+    }
+
+    /* Check offset + length fits in the stub buffer */
+    if ((uint32_t)txBufferOffset + (uint32_t)txDataLength
+        > (uint32_t)STUB_TX_BUFFER_CAPACITY) {
+        stub_tx_data_overflow = true;
+        return (int32_t)DWT_ERROR;
+    }
+
+    /* Copy payload to the correct offset within the stub buffer */
+    if (txDataBytes != NULL && txDataLength > 0) {
+        memcpy(&stub_tx_data[txBufferOffset], txDataBytes, txDataLength);
         stub_tx_data_len_actual = txDataLength;
+    } else {
+        stub_tx_data_len_actual = 0;
     }
 
-    return 0;
+    return (int32_t)DWT_SUCCESS;
 }
 
 void dwt_writetxfctrl(uint16_t txFrameLength, uint16_t txBufferOffset,
@@ -181,6 +205,7 @@ int32_t dwt_starttx(uint8_t mode)
 int32_t dwt_rxenable(int32_t mode)
 {
     (void)mode;
+    stub_rxenable_count++;
     return 0;
 }
 
