@@ -713,6 +713,7 @@ static void test_rx_timeout_triggers_forcetrxoff(void)
 
     /* error_handler does NOT force-off (TWR_TIMEOUT entry is sole owner) */
     stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
     tag_twr_error_handler();
     ASSERT_EQ(stub_forcetrxoff_count, 0,
               "error_handler alone does NOT forcetrxoff");

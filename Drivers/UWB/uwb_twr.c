@@ -965,8 +965,11 @@ bool anchor_twr_rearm_rx(void)
 }
 
 /* ==========================================================================
- * Error handlers — called from uwb_radio_process_irq on RX timeout only
- * (RX errors use the rearm functions above, not these handlers)
+ * Error handlers — called for: RX timeout, TX data write failure,
+ * TX start failure, and from TAG during-state recovery double-failure.
+ * RX errors use the rearm functions above, not these handlers.
+ *
+ * TAG: does NOT call dwt_forcetrxoff() — TWR_TIMEOUT entry is sole owner.
  * ========================================================================== */
 
 void tag_twr_error_handler(void)
