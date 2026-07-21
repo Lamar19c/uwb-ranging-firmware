@@ -41,6 +41,12 @@ uint16_t stub_tx_data_len     = 0;
 uint16_t stub_tx_data_offset  = 0;
 int      stub_tx_data_call_count = 0;
 
+uint8_t  stub_tx_data[STUB_TX_BUFFER_CAPACITY] = {0};
+uint16_t stub_tx_data_len_actual = 0;
+bool     stub_tx_data_overflow   = false;
+
+uint8_t  stub_starttx_mode      = 0;
+
 int      stub_forcetrxoff_count = 0;
 
 const dwt_callbacks_s *stub_callbacks_ptr = NULL;
@@ -83,6 +89,12 @@ void stub_reset_all(void)
     stub_tx_data_len        = 0;
     stub_tx_data_offset     = 0;
     stub_tx_data_call_count = 0;
+
+    memset(stub_tx_data, 0, sizeof(stub_tx_data));
+    stub_tx_data_len_actual = 0;
+    stub_tx_data_overflow   = false;
+
+    stub_starttx_mode       = 0;
 
     stub_forcetrxoff_count  = 0;
 
@@ -134,10 +146,20 @@ void dwt_setrxtimeout(uint32_t rx_time)
 int32_t dwt_writetxdata(uint16_t txDataLength, uint8_t *txDataBytes,
                         uint16_t txBufferOffset)
 {
-    (void)txDataBytes;
     stub_tx_data_len    = txDataLength;
     stub_tx_data_offset = txBufferOffset;
     stub_tx_data_call_count++;
+
+    if (txDataLength > (uint16_t)STUB_TX_BUFFER_CAPACITY) {
+        stub_tx_data_overflow = true;
+        return 0;
+    }
+
+    if (txDataBytes != NULL) {
+        memcpy(stub_tx_data, txDataBytes, txDataLength);
+        stub_tx_data_len_actual = txDataLength;
+    }
+
     return 0;
 }
 
@@ -152,7 +174,7 @@ void dwt_writetxfctrl(uint16_t txFrameLength, uint16_t txBufferOffset,
 
 int32_t dwt_starttx(uint8_t mode)
 {
-    (void)mode;
+    stub_starttx_mode = mode;
     return stub_starttx_result;
 }
 

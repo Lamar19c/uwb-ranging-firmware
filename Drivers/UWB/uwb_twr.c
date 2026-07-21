@@ -172,8 +172,11 @@ static twr_tag_state_t tag_state = TWR_IDLE;
 /** Previous state — used to detect state entry in the process function. */
 static twr_tag_state_t tag_last_state = TWR_IDLE;
 
-/** Rolling sequence number for transmitted frames. */
-static uint8_t  tag_seq = 0;
+/** Next sequence number for a new exchange (increments only at POLL). */
+static uint8_t  tag_next_seq = 0;
+
+/** Sequence number for the current exchange (same for POLL + FINAL). */
+static uint8_t  tag_exchange_seq = 0;
 
 /* ---- Timestamps collected during the exchange (tag side) ---- */
 static uint32_t tag_poll_tx_ts  = 0;
@@ -199,6 +202,40 @@ static uint16_t tag_active_anchor_addr = 0;  /* set when Poll is sent       */
 static uint8_t  tag_expected_seq = 0;         /* seq we expect in Response/Report */
 
 /* ==========================================================================
+ * Tag — send Poll helper (allocates exchange sequence, sends frame)
+ * ========================================================================== */
+
+/**
+ * @brief  Allocate a fresh exchange sequence number and send the Poll frame
+ *         to the current anchor.  Called from TWR_IDLE and TWR_SEND_POLL.
+ */
+static void tag_send_poll(void)
+{
+    uint8_t  tx_buf[FRAME_LEN_MIN];
+    uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
+
+    /* One exchange = one sequence number (shared across POLL + FINAL). */
+    tag_exchange_seq = tag_next_seq++;
+    uint8_t len = build_addressed_frame(tx_buf, tag_exchange_seq, FC_POLL,
+                                        dst, TAG_SHORT_ADDR);
+
+    /* Save exchange context for incoming frame validation */
+    tag_active_anchor_addr = dst;
+    tag_expected_seq       = tag_exchange_seq;
+
+    if (dwt_writetxdata(len, tx_buf, 0) != DWT_SUCCESS) {
+        tag_twr_error_handler();
+        return;
+    }
+    dwt_writetxfctrl((uint16_t)(len + FCS_LEN), 0, 1);
+    if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
+        tag_twr_error_handler();
+    }
+
+    led_flash(LED_UWB, 1, 50);
+}
+
+/* ==========================================================================
  * Tag — initialisation
  * ========================================================================== */
 
@@ -212,7 +249,8 @@ void tag_twr_init(uint16_t tag_addr)
     tag_curr_anchor         = 0;
     tag_state               = TWR_IDLE;
     tag_last_state          = TWR_TIMEOUT;  /* force re-entry on 1st process call */
-    tag_seq                 = 0;
+    tag_next_seq            = 0;
+    tag_exchange_seq        = 0;
     tag_rx_enabled          = false;
     tag_active_anchor_addr  = 0;
     tag_expected_seq        = 0;
@@ -241,52 +279,13 @@ void tag_twr_process(void)
              */
             tag_state = TWR_SEND_POLL;
             tag_last_state = TWR_SEND_POLL;  /* prevents re-entry next call */
-            {
-                uint8_t  tx_buf[FRAME_LEN_MIN];
-                uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst, TAG_SHORT_ADDR);
-
-                /* Save exchange context for incoming frame validation */
-                tag_active_anchor_addr = dst;
-                tag_expected_seq       = (uint8_t)(tag_seq - 1);
-
-                if (dwt_writetxdata(len, tx_buf, 0) != DWT_SUCCESS) {
-                    tag_twr_error_handler();
-                    break;
-                }
-                dwt_writetxfctrl((uint16_t)(len + FCS_LEN), 0, 1);
-                if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
-                    tag_twr_error_handler();
-                }
-
-                led_flash(LED_UWB, 1, 50);
-            }
+            tag_send_poll();
             break;
 
         case TWR_SEND_POLL:
-            /* Entry action handled via TWR_IDLE fall-through above.
-             * If we reach here as a clean transition (e.g. from elsewhere),
-             * send the poll frame. */
-            {
-                uint8_t  tx_buf[FRAME_LEN_MIN];
-                uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst, TAG_SHORT_ADDR);
-
-                /* Save exchange context for incoming frame validation */
-                tag_active_anchor_addr = dst;
-                tag_expected_seq       = (uint8_t)(tag_seq - 1);
-
-                if (dwt_writetxdata(len, tx_buf, 0) != DWT_SUCCESS) {
-                    tag_twr_error_handler();
-                    break;
-                }
-                dwt_writetxfctrl((uint16_t)(len + FCS_LEN), 0, 1);
-                if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
-                    tag_twr_error_handler();
-                }
-
-                led_flash(LED_UWB, 1, 50);
-            }
+            /* Entry action normally reached via TWR_IDLE fall-through above.
+             * If we reach here as a clean transition from elsewhere, send. */
+            tag_send_poll();
             break;
 
         case TWR_WAIT_RESP:
@@ -311,7 +310,7 @@ void tag_twr_process(void)
 
                 uint8_t  tx_buf[FRAME_LEN_FULL];
                 uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                (void)build_addressed_frame(tx_buf, tag_seq++, FC_FINAL, dst, TAG_SHORT_ADDR);
+                (void)build_addressed_frame(tx_buf, tag_exchange_seq, FC_FINAL, dst, TAG_SHORT_ADDR);
 
                 uwb_pack_ts(tx_buf, TS_POLL_TX_IDX,  tag_poll_tx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_RX_IDX,  tag_resp_rx_ts);
@@ -331,7 +330,7 @@ void tag_twr_process(void)
                  * packed into the Final frame via uwb_pack_ts() below.
                  */
                 dwt_setdelayedtrxtime(tag_final_tx_predicted >> 8);
-                if (dwt_starttx(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED) != 0) {
+                if (dwt_starttx(DWT_START_TX_DELAYED) != 0) {
                     /* TX scheduling failed — tx_time already passed */
                     tag_twr_error_handler();
                 }
@@ -341,8 +340,9 @@ void tag_twr_process(void)
             break;
 
         case TWR_WAIT_REPORT:
-            /* RX should already be enabled from TX-done handler;
-             * if not (unexpected path), enable it now. */
+            /* Single RX enable: DWT_RESPONSE_EXPECTED is no longer used
+             * on FINAL TX, so the tag_tx_done_handler clears tag_rx_enabled
+             * and we are the sole owner of RX enablement here. */
             if (!tag_rx_enabled) {
                 dwt_rxenable(DWT_START_RX_IMMEDIATE);
                 tag_rx_enabled = true;
@@ -508,8 +508,8 @@ void tag_twr_tx_done_handler(void)
         tag_final_tx_ts = dwt_readtxtimestamplo32();
         /*
          * After sending Final, the tag needs to receive the Report.
-         * If DWT_RESPONSE_EXPECTED was used, the RX is already on.
-         * Otherwise, the process entry for WAIT_REPORT will enable it.
+         * The process entry for WAIT_REPORT is the single owner of
+         * RX enablement (DWT_RESPONSE_EXPECTED is no longer used).
          */
         tag_rx_enabled = false;  /* let process entry do it */
         tag_state      = TWR_WAIT_REPORT;
@@ -532,8 +532,9 @@ static twr_anchor_state_t anc_state = ANC_RX_WAIT;
 /** Previous state — used to detect state entry. */
 static twr_anchor_state_t anc_last_state = ANC_RX_WAIT;
 
-/** Rolling sequence number. */
-static uint8_t  anc_seq = 0;
+/** Exchange sequence number — captured from incoming Poll, replayed on
+ *  Response and Report so all 4 frames carry the same sequence. */
+static uint8_t  anc_exchange_seq = 0;
 
 /* ---- Timestamps (persist across Poll->Final exchange) ---- */
 static uint32_t anc_poll_rx_ts  = 0;
@@ -565,7 +566,7 @@ void anchor_twr_init(uint8_t anchor_id)
 
     anc_state            = ANC_RX_WAIT;
     anc_last_state       = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
-    anc_seq              = 0;
+    anc_exchange_seq     = 0;
     anc_tag_addr         = 0;
     anc_expected_seq     = 0;
     anc_my_addr          = my_addr;
@@ -598,7 +599,7 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_poll_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_MIN];
-                (void)build_addressed_frame(tx_buf, anc_seq++, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
+                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
 
                 if (dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0) != DWT_SUCCESS) {
                     anchor_twr_error_handler();
@@ -634,7 +635,7 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_final_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_FULL];
-                (void)build_addressed_frame(tx_buf, anc_seq++, FC_REPORT, TAG_SHORT_ADDR, anc_my_addr);
+                (void)build_addressed_frame(tx_buf, anc_exchange_seq, FC_REPORT, TAG_SHORT_ADDR, anc_my_addr);
 
                 uwb_pack_ts(tx_buf, TS_POLL_RX_IDX,  anc_poll_rx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_TX_IDX,  anc_resp_tx_ts);
@@ -704,9 +705,10 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
                 return false;
             }
             anc_poll_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
-            /* Save tag address and sequence for Final verification */
-            anc_tag_addr     = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
-            anc_expected_seq = rx_buf[2];
+            /* Save tag address and sequence for exchange context */
+            anc_tag_addr      = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
+            anc_exchange_seq  = rx_buf[2];
+            anc_expected_seq  = anc_exchange_seq;
             anc_state      = ANC_SEND_RESP;
             anc_last_state = ANC_RX_WAIT;
             anc_expecting_final = true;  /* now ready to accept the Final */

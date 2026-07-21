@@ -72,6 +72,15 @@ extern uint16_t stub_tx_data_len;
 extern uint16_t stub_tx_data_offset;
 extern int      stub_tx_data_call_count;
 
+/** Capacity and storage for actual TX payload bytes. */
+#define STUB_TX_BUFFER_CAPACITY  128U
+extern uint8_t  stub_tx_data[STUB_TX_BUFFER_CAPACITY];
+extern uint16_t stub_tx_data_len_actual;
+extern bool     stub_tx_data_overflow;
+
+/* ---- dwt_starttx recorded mode ---- */
+extern uint8_t  stub_starttx_mode;
+
 /* ---- dwt_forcetrxoff call counter ---- */
 extern int      stub_forcetrxoff_count;
 

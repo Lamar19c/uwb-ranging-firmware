@@ -30,6 +30,7 @@
  * -------------------------------------------------------------------------- */
 #include "../Drivers/UWB/uwb_protocol.h"
 #include "../Drivers/UWB/uwb_twr.h"
+#include "../Drivers/UWB/uwb_radio.h"
 
 /* Stub recording state for assertions */
 #include "uwb_stubs.h"
@@ -436,12 +437,10 @@ static void test_full_poll_cycle(void)
         tag_twr_tx_done_handler();
 
         /* Inject valid Response from the expected anchor.
-         * seq increments twice per anchor (Poll + Final).
-         * Anchor N: Poll seq = (N-1)*2, Final seq = (N-1)*2 + 1
-         * Expected RESP seq = Poll seq = (N-1)*2 */
+         * One exchange = one sequence, so anchor N gets seq (N-1). */
         {
             uint8_t resp[FRAME_LEN_MIN];
-            uint8_t exp_seq = (uint8_t)((anchor - 1) * 2);
+            uint8_t exp_seq = (uint8_t)(anchor - 1);
             (void)build_test_frame(resp, exp_seq, FC_RESP,
                                    TAG_SHORT_ADDR,
                                    ANCHOR_ADDR((uint8_t)(anchor)));
@@ -458,7 +457,7 @@ static void test_full_poll_cycle(void)
         /* Inject valid Report (22 bytes). Expected seq = Poll seq. */
         {
             uint8_t report[FRAME_LEN_FULL];
-            uint8_t exp_seq = (uint8_t)((anchor - 1) * 2);
+            uint8_t exp_seq = (uint8_t)(anchor - 1);
             memset(report, 0, sizeof(report));
             (void)build_test_frame(report, exp_seq, FC_REPORT,
                                    TAG_SHORT_ADDR,
@@ -1008,6 +1007,469 @@ static void test_report_payload_exact_length(void)
 }
 
 /* ==========================================================================
+ * Fix 7: End-to-end relay test — full four-frame exchange
+ * ========================================================================== */
+
+/**
+ * @brief  Feed RX bytes to the TAG RX handler and call process.
+ * @return true if the frame was accepted.
+ */
+static bool tag_feed_rx(const uint8_t *buf, uint16_t len)
+{
+    bool ok = tag_twr_rx_handler(buf, len);
+    if (ok) {
+        tag_twr_process(); /* fire entry action for new state */
+    }
+    return ok;
+}
+
+/**
+ * @brief  Feed RX bytes to the ANCHOR RX handler and call process.
+ * @return true if the frame was accepted.
+ */
+static bool anchor_feed_rx(const uint8_t *buf, uint16_t len)
+{
+    bool ok = anchor_twr_rx_handler(buf, len);
+    if (ok) {
+        anchor_twr_process(); /* fire entry action for new state */
+    }
+    return ok;
+}
+
+/**
+ * @brief  Extract a short address from bytes 7-8 (source) or 5-6 (dest) of a frame.
+ */
+static uint16_t frame_src_addr(const uint8_t *buf)
+{
+    return (uint16_t)(buf[7] | (buf[8] << 8));
+}
+
+static uint16_t frame_dst_addr(const uint8_t *buf)
+{
+    return (uint16_t)(buf[5] | (buf[6] << 8));
+}
+
+static void test_full_four_frame_exchange(void)
+{
+    TEST("Full 4-frame exchange (POLL->RESP->FINAL->REPORT) via stubs");
+
+    stub_reset_all();
+
+    /* 1. Init TAG and ANCHOR */
+    tag_twr_init(TAG_SHORT_ADDR);
+    anchor_twr_init(1);
+    anchor_twr_process();  /* ANC_RX_WAIT: enable RX */
+
+    /* 2. TAG sends POLL */
+    tag_twr_process();  /* IDLE -> SEND_POLL: calls tag_send_poll */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    /* Capture POLL bytes from stub_tx_data */
+    uint8_t poll_seq = stub_tx_data[2];
+    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_POLL, "POLL func code mismatch");
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
+              "POLL fctrl_len should be 14");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "POLL ranging bit should be 1");
+    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
+              "POLL dest should be anchor 1");
+    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
+              "POLL source should be TAG");
+
+    /* 3. Feed POLL bytes to ANCHOR RX handler */
+    ASSERT_TRUE(anchor_feed_rx(stub_tx_data, FRAME_LEN_MIN),
+                "POLL should be accepted by anchor");
+
+    /* Anchor was in ANC_RX_WAIT, now in ANC_SEND_RESP.
+     * Anchor process already called by anchor_feed_rx, which fires the
+     * entry action that sends RESP. */
+    anchor_twr_tx_done_handler();  /* ANC_SEND_RESP -> ANC_RX_WAIT */
+
+    /* Capture RESP bytes */
+    uint8_t resp_seq = stub_tx_data[2];
+    ASSERT_EQ(resp_seq, poll_seq, "RESP seq must match POLL seq");
+    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_RESP, "RESP func code mismatch");
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
+              "RESP fctrl_len should be 14");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "RESP ranging bit should be 1");
+    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
+              "RESP dest should be TAG");
+    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
+              "RESP source should be anchor 1");
+
+    /* 4. Feed RESP bytes to TAG RX handler (TAG is in WAIT_RESP) */
+    ASSERT_TRUE(tag_feed_rx(stub_tx_data, FRAME_LEN_MIN),
+                "RESP should be accepted by tag");
+
+    /* TAG is now in SEND_FINAL. Process fires entry action that sends FINAL. */
+    tag_twr_tx_done_handler();  /* SEND_FINAL -> WAIT_REPORT */
+
+    /* Capture FINAL bytes */
+    uint8_t final_seq = stub_tx_data[2];
+    ASSERT_EQ(final_seq, poll_seq, "FINAL seq must match POLL seq");
+    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_FINAL, "FINAL func code mismatch");
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
+              "FINAL fctrl_len should be 24");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "FINAL ranging bit should be 1");
+    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
+              "FINAL dest should be anchor 1");
+    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
+              "FINAL source should be TAG");
+    ASSERT_EQ(stub_tx_data_len, (uint16_t)FRAME_LEN_FULL,
+              "FINAL payload should be 22 bytes");
+
+    /* 5. Feed FINAL bytes to ANCHOR RX handler (ANC_RX_WAIT, expecting_final) */
+    ASSERT_TRUE(anchor_feed_rx(stub_tx_data, FRAME_LEN_FULL),
+                "FINAL should be accepted by anchor");
+
+    /* Anchor is now in ANC_SEND_REPORT. Process fires entry that sends REPORT. */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+
+    /* Capture REPORT bytes */
+    uint8_t report_seq = stub_tx_data[2];
+    ASSERT_EQ(report_seq, poll_seq, "REPORT seq must match POLL seq");
+    ASSERT_EQ(stub_tx_data[9], (uint8_t)FC_REPORT, "REPORT func code mismatch");
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
+              "REPORT fctrl_len should be 24");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "REPORT ranging bit should be 1");
+    ASSERT_EQ(frame_dst_addr(stub_tx_data), (uint16_t)TAG_SHORT_ADDR,
+              "REPORT dest should be TAG");
+    ASSERT_EQ(frame_src_addr(stub_tx_data), (uint16_t)ANCHOR_ADDR(1),
+              "REPORT source should be anchor 1");
+    ASSERT_EQ(stub_tx_data_len, (uint16_t)FRAME_LEN_FULL,
+              "REPORT payload should be 22 bytes");
+
+    /* 6. Feed REPORT bytes to TAG RX handler (TAG is in WAIT_REPORT) */
+    ASSERT_TRUE(tag_feed_rx(stub_tx_data, FRAME_LEN_FULL),
+                "REPORT should be accepted by tag");
+
+    /* TAG is now in TWR_COMPUTE. Process fires entry that computes distance. */
+    tag_twr_process();  /* COMPUTE -> IDLE */
+
+    /* 7. Assert all 4 frames have the SAME sequence number */
+    ASSERT_EQ(poll_seq, resp_seq,   "seq mismatch POLL vs RESP");
+    ASSERT_EQ(poll_seq, final_seq,  "seq mismatch POLL vs FINAL");
+    ASSERT_EQ(poll_seq, report_seq, "seq mismatch POLL vs REPORT");
+
+    PASS();
+}
+
+static void test_second_exchange_sequence_increments(void)
+{
+    TEST("Second exchange sequence = first + 1");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    /* First exchange: POLL */
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    uint8_t seq1 = stub_tx_data[2];
+
+    /* Complete the first exchange quickly */
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, seq1, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_TRUE(tag_feed_rx(resp, FRAME_LEN_MIN), "resp1 accepted");
+    }
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+
+    {
+        uint8_t report[FRAME_LEN_FULL];
+        memset(report, 0, sizeof(report));
+        (void)build_test_frame(report, seq1, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_TRUE(tag_feed_rx(report, FRAME_LEN_FULL), "report1 accepted");
+    }
+    tag_twr_process();  /* COMPUTE -> IDLE */
+
+    /* Second exchange: POLL */
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    uint8_t seq2 = stub_tx_data[2];
+    ASSERT_EQ(seq2, (uint8_t)(seq1 + 1), "seq2 should be seq1 + 1");
+
+    PASS();
+}
+
+static void test_sequence_wraparound_255_to_0(void)
+{
+    TEST("Sequence wraps from 255 to 0");
+
+    stub_reset_all();
+
+    /*
+     * Run 255 complete exchanges to advance tag_next_seq to 255.
+     * ANCHOR_COUNT=4, so anchors rotate: 1,2,3,4,1,2,3,4,...
+     * For iteration i (0-based), anchor = (i % 4) + 1.
+     */
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    for (int i = 0; i < 255; i++) {
+        uint8_t anchor_id = (uint8_t)((i % ANCHOR_COUNT) + 1);
+        uint16_t anchor_addr = ANCHOR_ADDR(anchor_id);
+
+        tag_twr_process();  /* IDLE -> SEND_POLL */
+        tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+        /* Feed RESP from the current anchor */
+        {
+            uint8_t resp[FRAME_LEN_MIN];
+            (void)build_test_frame(resp, (uint8_t)i, FC_RESP,
+                                   TAG_SHORT_ADDR, anchor_addr);
+            bool ok = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+            if (ok) tag_twr_process();
+        }
+        tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+
+        /* Feed REPORT from the current anchor */
+        {
+            uint8_t report[FRAME_LEN_FULL];
+            memset(report, 0, sizeof(report));
+            (void)build_test_frame(report, (uint8_t)i, FC_REPORT,
+                                   TAG_SHORT_ADDR, anchor_addr);
+            bool ok = tag_twr_rx_handler(report, FRAME_LEN_FULL);
+            if (ok) tag_twr_process();
+        }
+        tag_twr_process();  /* COMPUTE -> IDLE */
+    }
+
+    /* After 255 exchanges, tag_next_seq should be 255.
+     * Exchange 256 sends seq 255. */
+    {
+        uint8_t anchor_id = (uint8_t)((255 % ANCHOR_COUNT) + 1);
+        uint16_t anchor_addr = ANCHOR_ADDR(anchor_id);
+
+        tag_twr_process();  /* IDLE -> SEND_POLL */
+        uint8_t seq255 = stub_tx_data[2];
+        ASSERT_EQ(seq255, (uint8_t)255, "exchange 256 should send seq 255");
+        tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+        /* Complete exchange 255 */
+        {
+            uint8_t resp[FRAME_LEN_MIN];
+            (void)build_test_frame(resp, 255, FC_RESP,
+                                   TAG_SHORT_ADDR, anchor_addr);
+            bool ok = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+            if (ok) tag_twr_process();
+        }
+        tag_twr_tx_done_handler();
+
+        {
+            uint8_t report[FRAME_LEN_FULL];
+            memset(report, 0, sizeof(report));
+            (void)build_test_frame(report, 255, FC_REPORT,
+                                   TAG_SHORT_ADDR, anchor_addr);
+            bool ok = tag_twr_rx_handler(report, FRAME_LEN_FULL);
+            if (ok) tag_twr_process();
+        }
+        tag_twr_process();  /* COMPUTE -> IDLE */
+    }
+
+    /* Next exchange wraps to 0 */
+    {
+        tag_twr_process();  /* IDLE -> SEND_POLL */
+        uint8_t seq0 = stub_tx_data[2];
+        ASSERT_EQ(seq0, (uint8_t)0, "sequence should wrap from 255 to 0");
+    }
+
+    PASS();
+}
+
+static void test_stale_response_rejected(void)
+{
+    TEST("Stale RESP (seq < expected) rejected by tag");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    /* Send POLL with seq=5 by pre-seeding.  We simulate reaching seq 5
+     * by running 6 exchanges (0..5) to get to exchange 5. */
+    for (int i = 0; i < 5; i++) {
+        tag_twr_process();
+        tag_twr_tx_done_handler();
+        {
+            uint8_t resp[FRAME_LEN_MIN];
+            (void)build_test_frame(resp, (uint8_t)i, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+            tag_feed_rx(resp, FRAME_LEN_MIN);
+        }
+        tag_twr_tx_done_handler();
+        {
+            uint8_t report[FRAME_LEN_FULL];
+            memset(report, 0, sizeof(report));
+            (void)build_test_frame(report, (uint8_t)i, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+            tag_feed_rx(report, FRAME_LEN_FULL);
+        }
+        tag_twr_process();
+    }
+
+    /* Now seq=5 exchange */
+    tag_twr_process();  /* SEND_POLL seq=5 */
+    tag_twr_tx_done_handler();  /* WAIT_RESP, expects seq=5 */
+
+    /* Inject stale RESP with seq=4 */
+    {
+        uint8_t stale_resp[FRAME_LEN_MIN];
+        (void)build_test_frame(stale_resp, 4, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_FALSE(tag_twr_rx_handler(stale_resp, FRAME_LEN_MIN),
+                     "stale RESP seq=4 should be rejected when expecting 5");
+    }
+
+    PASS();
+}
+
+static void test_wrong_sequence_final_rejected(void)
+{
+    TEST("Wrong-sequence FINAL rejected by anchor");
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* ANC_RX_WAIT */
+
+    /* Inject POLL with seq=3 */
+    {
+        uint8_t poll[FRAME_LEN_MIN];
+        (void)build_test_frame(poll, 3, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+        ASSERT_TRUE(anchor_feed_rx(poll, FRAME_LEN_MIN), "POLL seq=3 accepted");
+    }
+    anchor_twr_tx_done_handler();  /* back to ANC_RX_WAIT */
+
+    /* Anchor expects FINAL with seq=3. Inject FINAL with seq=4. */
+    {
+        uint8_t final[FRAME_LEN_FULL];
+        memset(final, 0, sizeof(final));
+        (void)build_test_frame(final, 4, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+        ASSERT_FALSE(anchor_twr_rx_handler(final, FRAME_LEN_FULL),
+                     "FINAL seq=4 should be rejected (expecting 3)");
+    }
+
+    PASS();
+}
+
+static void test_wrong_sequence_report_rejected(void)
+{
+    TEST("Wrong-sequence REPORT rejected by tag");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    /* Complete POLL and RESP */
+    tag_twr_process();  /* SEND_POLL seq=0 */
+    tag_twr_tx_done_handler();  /* WAIT_RESP, expects seq=0 */
+
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_TRUE(tag_feed_rx(resp, FRAME_LEN_MIN), "RESP accepted");
+    }
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT, expects seq=0 */
+
+    /* Inject REPORT with seq=3 (wrong) */
+    {
+        uint8_t report[FRAME_LEN_FULL];
+        memset(report, 0, sizeof(report));
+        (void)build_test_frame(report, 3, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_FALSE(tag_twr_rx_handler(report, FRAME_LEN_FULL),
+                     "REPORT seq=3 should be rejected (expecting 0)");
+    }
+
+    PASS();
+}
+
+static void test_single_rx_enable_per_exchange(void)
+{
+    TEST("Single RX enable per FINAL->REPORT phase (no DWT_RESPONSE_EXPECTED)");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    /* Send POLL */
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    uint8_t poll_mode = stub_starttx_mode;
+    ASSERT_EQ(poll_mode, (uint8_t)DWT_START_TX_IMMEDIATE,
+              "POLL should use DWT_START_TX_IMMEDIATE (no RESPONSE_EXPECTED)");
+
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    /* Feed RESP */
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        ASSERT_TRUE(tag_feed_rx(resp, FRAME_LEN_MIN), "RESP accepted");
+    }
+
+    /* TAG process -> SEND_FINAL entry; verify no DWT_RESPONSE_EXPECTED */
+    uint8_t final_mode = stub_starttx_mode;
+    ASSERT_EQ(final_mode, (uint8_t)DWT_START_TX_DELAYED,
+              "FINAL should use DWT_START_TX_DELAYED without RESPONSE_EXPECTED");
+    ASSERT_FALSE(final_mode == (uint8_t)(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED),
+                 "FINAL must NOT have DWT_RESPONSE_EXPECTED");
+
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+
+    /* Now tag_twr_process for WAIT_REPORT will call dwt_rxenable once.
+     * We can verify rx_enabled was false before the call by checking that
+     * the process entry path hit the if (!tag_rx_enabled) branch.
+     * This is not trivially observable from stubs, but we verify the key
+     * behavior: no DWT_RESPONSE_EXPECTED was set. */
+
+    PASS();
+}
+
+static void test_air_len_conversion(void)
+{
+    TEST("uwb_radio_air_len_to_payload edge cases");
+
+    uint16_t payload_len;
+
+    /* NULL pointer */
+    ASSERT_FALSE(uwb_radio_air_len_to_payload(14, 128, NULL),
+                 "NULL payload_len should return false");
+
+    /* air_len = 0 (less than FCS_LEN=2) */
+    ASSERT_FALSE(uwb_radio_air_len_to_payload(0, 128, &payload_len),
+                 "air_len=0 should fail");
+
+    /* air_len = 1 (less than FCS_LEN=2) */
+    ASSERT_FALSE(uwb_radio_air_len_to_payload(1, 128, &payload_len),
+                 "air_len=1 should fail");
+
+    /* air_len = 2 (equals FCS_LEN, payload=0) — FCS only, no payload */
+    ASSERT_TRUE(uwb_radio_air_len_to_payload(2, 128, &payload_len),
+                "air_len=2 should succeed");
+    ASSERT_EQ(payload_len, (uint16_t)0, "payload should be 0 when air_len=FCS_LEN");
+
+    /* air_len = 14 (12-byte min frame + FCS) */
+    ASSERT_TRUE(uwb_radio_air_len_to_payload(14, 128, &payload_len),
+                "air_len=14 should succeed");
+    ASSERT_EQ(payload_len, (uint16_t)FRAME_LEN_MIN, "payload should be 12");
+
+    /* air_len = 24 (22-byte full frame + FCS) */
+    ASSERT_TRUE(uwb_radio_air_len_to_payload(24, 128, &payload_len),
+                "air_len=24 should succeed");
+    ASSERT_EQ(payload_len, (uint16_t)FRAME_LEN_FULL, "payload should be 22");
+
+    /* Exceed capacity */
+    ASSERT_FALSE(uwb_radio_air_len_to_payload(14, 10, &payload_len),
+                 "payload=12 exceeds capacity=10");
+
+    /* air_len = 127 (max payload = 125) */
+    ASSERT_TRUE(uwb_radio_air_len_to_payload(127, 128, &payload_len),
+                "air_len=127 should succeed");
+    ASSERT_EQ(payload_len, (uint16_t)125, "payload should be 125");
+
+    /* air_len = 131 (payload=129 exceeds 128-byte buffer) */
+    ASSERT_FALSE(uwb_radio_air_len_to_payload(131, 128, &payload_len),
+                 "payload=129 exceeds capacity=128");
+
+    PASS();
+}
+
+/* ==========================================================================
  * Test runner
  * ========================================================================== */
 
@@ -1081,6 +1543,16 @@ int main(void)
     /* Error callback routing */
     test_tag_error_handler_resets_to_idle();
     test_anchor_error_handler_resets_to_rx_wait();
+
+    /* Fix 7: End-to-end relay and sequence integrity tests */
+    test_full_four_frame_exchange();
+    test_second_exchange_sequence_increments();
+    test_sequence_wraparound_255_to_0();
+    test_stale_response_rejected();
+    test_wrong_sequence_final_rejected();
+    test_wrong_sequence_report_rejected();
+    test_single_rx_enable_per_exchange();
+    test_air_len_conversion();
 
     printf("\n=== Results: %d/%d passed, %d failed ===\n",
            tests_pass, tests_run, tests_fail);

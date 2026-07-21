@@ -122,16 +122,9 @@ static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
     uint16_t datalen = cb_data->datalength;
     uint16_t payload_len;
 
-    /* Reject frames too short to contain a valid FCS */
-    if (datalen < FCS_LEN) {
-        return;
-    }
-
-    /* Strip FCS to get actual payload length */
-    payload_len = datalen - (uint16_t)FCS_LEN;
-
-    /* Reject oversized frames that would overflow our buffer */
-    if (payload_len > sizeof(rx_buf)) {
+    /* Strip FCS and validate payload fits our buffer */
+    if (!uwb_radio_air_len_to_payload(datalen, (uint16_t)sizeof(rx_buf),
+                                      &payload_len)) {
         return;
     }
 
@@ -225,16 +218,17 @@ bool uwb_radio_init(void)
     }
 
     /* 5. Configure channel */
-    uwb_radio_configure_channel(uwb_channel);
+    if (!uwb_radio_configure_channel(uwb_channel)) {
+        printf("DWM3000: initial channel configuration failed\r\n");
+        return false;
+    }
 
     /* 6. Set antenna delays (from config) */
     dwt_setrxantennadelay(RX_ANT_DLY_DEFAULT);
     dwt_settxantennadelay(TX_ANT_DLY_DEFAULT);
 
-    /* 7. Configure PAN ID, address, frame filtering */
+    /* 7. Set default PAN ID (frame filter is configured by tag/anchor init) */
     dwt_setpanid(0xDECA);
-    dwt_configureframefilter(DWT_FF_ENABLE_802_15_4,
-                             DWT_FF_DATA_EN | DWT_FF_ACK_EN);
 
     /* 8. Set RX timeout */
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
@@ -276,8 +270,8 @@ bool uwb_radio_configure_channel(uint8_t channel)
     } else if (channel == 9) {
         config = cfg_ch9;
     } else {
-        channel = 5;
-        config = cfg_ch5;
+        printf("DWM3000: unsupported channel %u (only 5 and 9)\r\n", (unsigned)channel);
+        return false;
     }
 
     if (dwt_configure(&config) != DWT_SUCCESS) {

@@ -13,7 +13,35 @@
 #define UWB_RADIO_H
 
 #include "../../shared/shared_config.h"
+#include "deca_device_api.h"
 #include <stdbool.h>
+
+/* ==========================================================================
+ * FCS-aware air-length conversion (testable utility)
+ * ========================================================================== */
+
+/**
+ * @brief  Convert an over-the-air frame length (including FCS) to payload
+ *         length, with bounds checking.
+ * @param  air_len     Over-the-air length as reported by the DW3000 RX callback.
+ * @param  capacity    Size of the payload buffer (prevents overflow).
+ * @param  payload_len Output: resulting payload byte count.
+ * @return true on success (payload_len written), false if air_len < FCS_LEN,
+ *         payload would exceed capacity, or payload_len is NULL.
+ */
+static inline bool uwb_radio_air_len_to_payload(uint16_t air_len,
+                                                 uint16_t capacity,
+                                                 uint16_t *payload_len)
+{
+    if (payload_len == NULL)  return false;
+    if (air_len < (uint16_t)FCS_LEN)  return false;
+
+    uint16_t len = (uint16_t)(air_len - (uint16_t)FCS_LEN);
+    if (len > capacity)  return false;
+
+    *payload_len = len;
+    return true;
+}
 
 /* ==========================================================================
  * Public API
