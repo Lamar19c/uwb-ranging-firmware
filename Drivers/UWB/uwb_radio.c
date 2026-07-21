@@ -119,18 +119,28 @@ static void uwb_cb_tx_done(const dwt_cb_data_t *cb_data)
 static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
 {
     uint8_t  rx_buf[128];
-    uint16_t rx_len = cb_data->datalength;
+    uint16_t datalen = cb_data->datalength;
+    uint16_t payload_len;
 
-    if (rx_len > sizeof(rx_buf)) {
-        rx_len = (uint16_t)sizeof(rx_buf);
+    /* Reject frames too short to contain a valid FCS */
+    if (datalen < FCS_LEN) {
+        return;
     }
 
-    dwt_readrxdata(rx_buf, rx_len, 0);
+    /* Strip FCS to get actual payload length */
+    payload_len = datalen - (uint16_t)FCS_LEN;
+
+    /* Reject oversized frames that would overflow our buffer */
+    if (payload_len > sizeof(rx_buf)) {
+        return;
+    }
+
+    dwt_readrxdata(rx_buf, payload_len, 0);
 
 #ifdef TAG_MODE
-    tag_twr_rx_handler(rx_buf, rx_len);
+    tag_twr_rx_handler(rx_buf, payload_len);
 #else
-    anchor_twr_rx_handler(rx_buf, rx_len);
+    anchor_twr_rx_handler(rx_buf, payload_len);
 #endif
 }
 
@@ -171,20 +181,16 @@ static void uwb_cb_rx_error(const dwt_cb_data_t *cb_data)
  */
 bool uwb_radio_init(void)
 {
+#ifdef UWB_STUB_MODE
+    printf("Driver: STUB (no RF hardware access)\r\n");
+    radio_initialized = true;
+    return true;
+#else
     /* ---- 1. Hardware reset ---- */
     dw3000_spi_slow_rate();
     reset_DWIC();
     wakeup_device_with_io();
 
-#ifdef UWB_STUB_MODE
-    /*
-     * Stub mode: no real hardware access.
-     */
-    printf("Driver: STUB (no RF hardware access)\r\n");
-    radio_initialized = true;
-    return true;
-
-#else
     /*
      * Real mode: full Qorvo driver initialisation.
      */
@@ -227,7 +233,7 @@ bool uwb_radio_init(void)
 
     /* 7. Configure PAN ID, address, frame filtering */
     dwt_setpanid(0xDECA);
-    dwt_configureframefilter(DWT_FF_DATA_EN | DWT_FF_ACK_EN,
+    dwt_configureframefilter(DWT_FF_ENABLE_802_15_4,
                              DWT_FF_DATA_EN | DWT_FF_ACK_EN);
 
     /* 8. Set RX timeout */
@@ -261,7 +267,7 @@ bool uwb_radio_init(void)
  * Channel configuration
  * ========================================================================== */
 
-void uwb_radio_configure_channel(uint8_t channel)
+bool uwb_radio_configure_channel(uint8_t channel)
 {
     dwt_config_t config;
 
@@ -274,8 +280,11 @@ void uwb_radio_configure_channel(uint8_t channel)
         config = cfg_ch5;
     }
 
-    dwt_configure(&config);
+    if (dwt_configure(&config) != DWT_SUCCESS) {
+        return false;
+    }
     uwb_channel = channel;
+    return true;
 }
 
 /* ==========================================================================

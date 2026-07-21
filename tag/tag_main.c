@@ -53,7 +53,13 @@ void tag_main_init(void)
         cfg.role = ROLE_TAG;
     }
 
-    uwb_radio_configure_channel(cfg.channel);
+    if (!uwb_radio_configure_channel(cfg.channel)) {
+        printf("Tag: channel config FAILED!\r\n");
+        while (1) {
+            led_flash(LED_FIX, 5, 100);
+            HAL_Delay(200);
+        }
+    }
     uwb_radio_set_antenna_delay(cfg.tx_ant_delay, cfg.rx_ant_delay);
     uwb_radio_enable_interrupts();
 

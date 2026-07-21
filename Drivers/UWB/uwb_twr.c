@@ -206,7 +206,7 @@ void tag_twr_init(uint16_t tag_addr)
 {
     dwt_setpanid(0xDECA);
     dwt_setaddress16(tag_addr);
-    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
+    dwt_configureframefilter(DWT_FF_ENABLE_802_15_4, DWT_FF_DATA_EN);
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
     tag_curr_anchor         = 0;
@@ -250,8 +250,11 @@ void tag_twr_process(void)
                 tag_active_anchor_addr = dst;
                 tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
-                dwt_writetxdata(len, tx_buf, 0);
-                dwt_writetxfctrl(len, 0, 0);
+                if (dwt_writetxdata(len, tx_buf, 0) != DWT_SUCCESS) {
+                    tag_twr_error_handler();
+                    break;
+                }
+                dwt_writetxfctrl((uint16_t)(len + FCS_LEN), 0, 1);
                 if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
                     tag_twr_error_handler();
                 }
@@ -273,8 +276,11 @@ void tag_twr_process(void)
                 tag_active_anchor_addr = dst;
                 tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
-                dwt_writetxdata(len, tx_buf, 0);
-                dwt_writetxfctrl(len, 0, 0);
+                if (dwt_writetxdata(len, tx_buf, 0) != DWT_SUCCESS) {
+                    tag_twr_error_handler();
+                    break;
+                }
+                dwt_writetxfctrl((uint16_t)(len + FCS_LEN), 0, 1);
                 if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
                     tag_twr_error_handler();
                 }
@@ -311,8 +317,11 @@ void tag_twr_process(void)
                 uwb_pack_ts(tx_buf, TS_RESP_RX_IDX,  tag_resp_rx_ts);
                 uwb_pack_ts(tx_buf, TS_FINAL_TX_IDX, tag_final_tx_predicted);
 
-                dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_FULL, 0, 0);
+                if (dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0) != DWT_SUCCESS) {
+                    tag_twr_error_handler();
+                    break;
+                }
+                dwt_writetxfctrl((uint16_t)(FRAME_LEN_FULL + FCS_LEN), 0, 1);
 
                 /*
                  * DW3000 dwt_setdelayedtrxtime() expects the TX time in
@@ -418,12 +427,17 @@ void tag_twr_process(void)
 
 bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 {
-    if (!rx_buf || rx_len < FRAME_LEN_MIN) return false;
+    if (!rx_buf || rx_len <= FCS_LEN) return false;
+    if (rx_len < FRAME_LEN_MIN) return false;
+    if (rx_len > (uint16_t)128) return false;
 
     switch (tag_state) {
 
     case TWR_WAIT_RESP:
         if (!validate_frame(rx_buf, rx_len, FC_RESP)) {
+            return false;
+        }
+        if (rx_len != FRAME_LEN_MIN) {
             return false;
         }
         /* Verify source address (bytes 7-8, little-endian) */
@@ -447,7 +461,7 @@ bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
         if (!validate_frame(rx_buf, rx_len, FC_REPORT)) {
             return false;
         }
-        if (rx_len < FRAME_LEN_FULL) {
+        if (rx_len != FRAME_LEN_FULL) {
             return false;
         }
         /* Verify source address (bytes 7-8, little-endian) */
@@ -546,7 +560,7 @@ void anchor_twr_init(uint8_t anchor_id)
 
     dwt_setpanid(0xDECA);
     dwt_setaddress16(my_addr);
-    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
+    dwt_configureframefilter(DWT_FF_ENABLE_802_15_4, DWT_FF_DATA_EN);
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
     anc_state            = ANC_RX_WAIT;
@@ -586,8 +600,11 @@ void anchor_twr_process(void)
                 uint8_t tx_buf[FRAME_LEN_MIN];
                 (void)build_addressed_frame(tx_buf, anc_seq++, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
 
-                dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_MIN, 0, 0);
+                if (dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0) != DWT_SUCCESS) {
+                    anchor_twr_error_handler();
+                    break;
+                }
+                dwt_writetxfctrl((uint16_t)(FRAME_LEN_MIN + FCS_LEN), 0, 1);
 
                 /*
                  * DW3000: TX time must be right-shifted by 8 bits
@@ -623,8 +640,11 @@ void anchor_twr_process(void)
                 uwb_pack_ts(tx_buf, TS_RESP_TX_IDX,  anc_resp_tx_ts);
                 uwb_pack_ts(tx_buf, TS_FINAL_RX_IDX, anc_final_rx_ts);
 
-                dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_FULL, 0, 0);
+                if (dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0) != DWT_SUCCESS) {
+                    anchor_twr_error_handler();
+                    break;
+                }
+                dwt_writetxfctrl((uint16_t)(FRAME_LEN_FULL + FCS_LEN), 0, 1);
 
                 /*
                  * DW3000: TX time must be right-shifted by 8 bits
@@ -671,13 +691,18 @@ void anchor_twr_process(void)
 
 bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 {
-    if (!rx_buf || rx_len < FRAME_LEN_MIN) return false;
+    if (!rx_buf || rx_len <= FCS_LEN) return false;
+    if (rx_len < FRAME_LEN_MIN) return false;
+    if (rx_len > (uint16_t)128) return false;
     uint8_t func = rx_buf[9];
 
     switch (anc_state) {
 
     case ANC_RX_WAIT:
         if (func == FC_POLL && validate_frame(rx_buf, rx_len, FC_POLL)) {
+            if (rx_len != FRAME_LEN_MIN) {
+                return false;
+            }
             anc_poll_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
             /* Save tag address and sequence for Final verification */
             anc_tag_addr     = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
@@ -701,7 +726,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
                 return false;
             }
             /* Final frame must carry full timestamps */
-            if (rx_len < FRAME_LEN_FULL) {
+            if (rx_len != FRAME_LEN_FULL) {
                 return false;
             }
             anc_final_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);

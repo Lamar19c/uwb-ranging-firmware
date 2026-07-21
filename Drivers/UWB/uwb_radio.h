@@ -33,7 +33,7 @@ bool uwb_radio_init(void);
  * Applies the channel-specific dwt_config_t preset and updates the
  * internal channel tracker.
  */
-void uwb_radio_configure_channel(uint8_t channel);
+bool uwb_radio_configure_channel(uint8_t channel);
 
 /**
  * @brief  Set TX and RX antenna delay calibration values.
