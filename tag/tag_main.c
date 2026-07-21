@@ -39,11 +39,18 @@ void tag_main_init(void)
         printf("Config: using defaults\r\n");
     }
 
+    /* Validate role — force TAG if config is wrong */
+    if (cfg.role != ROLE_TAG) {
+        printf("Tag: WARNING config role=%u, forcing ROLE_TAG\r\n",
+               (unsigned)cfg.role);
+        cfg.role = ROLE_TAG;
+    }
+
     uwb_radio_configure_channel(cfg.channel);
     uwb_radio_set_antenna_delay(cfg.tx_ant_delay, cfg.rx_ant_delay);
     uwb_radio_enable_interrupts();
 
-    tag_twr_init();
+    tag_twr_init(TAG_SHORT_ADDR);
 
     led_set_blink(LED_RUN, 500, 500);
 

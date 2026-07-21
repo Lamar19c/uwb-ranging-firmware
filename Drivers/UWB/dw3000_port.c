@@ -19,6 +19,13 @@
 /* CMSIS core registers for DWT cycle counter */
 #include "core_cm3.h"
 
+/* SPI bounds */
+#define DW3000_MAX_HEADER_LEN  16u
+#define DW3000_MAX_BODY_LEN   256u
+
+/* SPI transaction timeout (OS ticks) */
+#define DW3000_SPI_TIMEOUT     10u
+
 /* ==========================================================================
  * Local helpers
  * ========================================================================== */
@@ -35,58 +42,90 @@ static void dwt_init(void)
     }
 }
 
-/** Saved PRIMASK state for critical sections. */
-static uint32_t critical_primask;
-
 /* ==========================================================================
  * SPI read/write
  * ========================================================================== */
 
-void dw3000_spi_write(uint16_t header, const uint8_t *data, uint16_t len)
+/**
+ * @brief  Write header bytes followed by body bytes over SPI.
+ * @return 0 on success, -1 on error (bad arguments or HAL failure).
+ */
+int dw3000_spi_write(const uint8_t *header, size_t header_len,
+                     const uint8_t *body,   size_t body_len)
 {
-    uint8_t hdr_buf[2];
-
-    hdr_buf[0] = (uint8_t)(header & 0xFF);
-    hdr_buf[1] = (uint8_t)((header >> 8) & 0xFF);
-
-    /* Write bit = 0x00 in the MSB of the header byte (no OR needed). */
-    dw3000_enter_critical();
-    dw3000_cs_low();
-    HAL_SPI_Transmit(&hspi1, hdr_buf, 2, HAL_MAX_DELAY);
-    if (data != NULL && len > 0) {
-        HAL_SPI_Transmit(&hspi1, (uint8_t *)data, len, HAL_MAX_DELAY);
+    if (header == NULL || header_len == 0 || header_len > DW3000_MAX_HEADER_LEN) {
+        return -1;
     }
-    dw3000_cs_high();
-    dw3000_leave_critical();
-}
-
-void dw3000_spi_read(uint16_t header, uint8_t *data, uint16_t len)
-{
-    uint8_t hdr_buf[2];
-
-    hdr_buf[0] = (uint8_t)(header & 0xFF)       | 0x40;  /* Read bit */
-    hdr_buf[1] = (uint8_t)((header >> 8) & 0xFF);
+    if (body_len > DW3000_MAX_BODY_LEN) {
+        return -1;
+    }
 
     dw3000_enter_critical();
     dw3000_cs_low();
-    HAL_SPI_Transmit(&hspi1, hdr_buf, 2, HAL_MAX_DELAY);
-    if (data != NULL && len > 0) {
-        HAL_SPI_Receive(&hspi1, data, len, HAL_MAX_DELAY);
+
+    HAL_StatusTypeDef rc;
+
+    rc = HAL_SPI_Transmit(&hspi1, (uint8_t *)header, (uint16_t)header_len,
+                          DW3000_SPI_TIMEOUT);
+    if (rc != HAL_OK) {
+        dw3000_cs_high();
+        dw3000_leave_critical();
+        return -1;
     }
+
+    if (body != NULL && body_len > 0) {
+        rc = HAL_SPI_Transmit(&hspi1, (uint8_t *)body, (uint16_t)body_len,
+                              DW3000_SPI_TIMEOUT);
+        if (rc != HAL_OK) {
+            dw3000_cs_high();
+            dw3000_leave_critical();
+            return -1;
+        }
+    }
+
     dw3000_cs_high();
     dw3000_leave_critical();
+    return 0;
 }
 
-void dw3000_spi_write_8(uint16_t header, uint8_t val)
+/**
+ * @brief  Send header bytes then read body bytes over SPI.
+ * @return 0 on success, -1 on error (bad arguments or HAL failure).
+ */
+int dw3000_spi_read(const uint8_t *header, size_t header_len,
+                    uint8_t *body,         size_t body_len)
 {
-    dw3000_spi_write(header, &val, 1);
-}
+    if (header == NULL || header_len == 0 || header_len > DW3000_MAX_HEADER_LEN) {
+        return -1;
+    }
+    if (body == NULL || body_len == 0 || body_len > DW3000_MAX_BODY_LEN) {
+        return -1;
+    }
 
-uint8_t dw3000_spi_read_8(uint16_t header)
-{
-    uint8_t val = 0;
-    dw3000_spi_read(header, &val, 1);
-    return val;
+    dw3000_enter_critical();
+    dw3000_cs_low();
+
+    HAL_StatusTypeDef rc;
+
+    rc = HAL_SPI_Transmit(&hspi1, (uint8_t *)header, (uint16_t)header_len,
+                          DW3000_SPI_TIMEOUT);
+    if (rc != HAL_OK) {
+        dw3000_cs_high();
+        dw3000_leave_critical();
+        return -1;
+    }
+
+    rc = HAL_SPI_Receive(&hspi1, body, (uint16_t)body_len,
+                         DW3000_SPI_TIMEOUT);
+    if (rc != HAL_OK) {
+        dw3000_cs_high();
+        dw3000_leave_critical();
+        return -1;
+    }
+
+    dw3000_cs_high();
+    dw3000_leave_critical();
+    return 0;
 }
 
 /* ==========================================================================
@@ -160,18 +199,30 @@ void dw3000_delay_us(uint32_t us)
 }
 
 /* ==========================================================================
- * Critical section (IRQ masking via PRIMASK)
+ * Critical section (IRQ masking via PRIMASK) — nesting-safe
  * ========================================================================== */
+
+static volatile uint32_t critical_nest           = 0;
+static           uint32_t critical_saved_primask = 0;
 
 void dw3000_enter_critical(void)
 {
-    critical_primask = __get_PRIMASK();
+    uint32_t primask = __get_PRIMASK();
     __disable_irq();
+    if (critical_nest == 0) {
+        critical_saved_primask = primask;
+    }
+    critical_nest++;
 }
 
 void dw3000_leave_critical(void)
 {
-    __set_PRIMASK(critical_primask);
+    if (critical_nest > 0) {
+        critical_nest--;
+        if (critical_nest == 0) {
+            __set_PRIMASK(critical_saved_primask);
+        }
+    }
 }
 
 /* ==========================================================================

@@ -20,10 +20,6 @@
 #include "dw3000_port.h"
 #include "../../Application/led_manager.h"
 
-#ifdef ANCHOR_MODE
-#include "../../anchor/anchor_config.h"
-#endif
-
 #include <stdio.h>
 #include <string.h>
 
@@ -50,27 +46,33 @@
  * ========================================================================== */
 
 /**
- * @brief  Build a minimal 12-byte frame with a configurable destination
- *         short address (instead of the hard-coded "WAVE" broadcast).
+ * @brief  Build a minimal 12-byte frame with configurable destination and
+ *         source short addresses.
  *
- * The destination short address occupies bytes 5-6 (little-endian).
- * Bytes 7-8 are zero-padded.
+ * IEEE 802.15.4 short-address layout (FC byte 1 = 0x88, PAN-ID compressed):
+ *   Bytes 0-1  = FC
+ *   Byte  2    = Sequence number
+ *   Bytes 3-4  = PAN ID (0xDECA)
+ *   Bytes 5-6  = Destination short address (little-endian)
+ *   Bytes 7-8  = Source short address (little-endian)
+ *   Byte  9    = Function code
+ *   Bytes 10-11 = Reserved / padding
  */
 static uint8_t build_addressed_frame(uint8_t *buf, uint8_t seq, uint8_t func,
-                                     uint16_t dst_addr)
+                                     uint16_t dst_addr, uint16_t src_addr)
 {
-    buf[0]  = 0x41;                            /* FC byte 0                    */
-    buf[1]  = 0x88;                            /* FC byte 1                    */
-    buf[2]  = seq;                             /* Sequence number              */
-    buf[3]  = 0xCA;                            /* PAN ID low                   */
-    buf[4]  = 0xDE;                            /* PAN ID high                  */
-    buf[5]  = (uint8_t)(dst_addr & 0xFF);      /* Destination short addr low   */
-    buf[6]  = (uint8_t)((dst_addr >> 8) & 0xFF); /* Destination short addr high */
-    buf[7]  = 0;                               /* Padding                      */
-    buf[8]  = 0;                               /* Padding                      */
-    buf[9]  = func;                            /* Function code                */
-    buf[10] = 0;                               /* Reserved                     */
-    buf[11] = 0;                               /* Reserved                     */
+    buf[0]  = 0x41;                              /* FC byte 0                      */
+    buf[1]  = 0x88;                              /* FC byte 1 (src+dst present)    */
+    buf[2]  = seq;                               /* Sequence number                */
+    buf[3]  = 0xCA;                              /* PAN ID low                     */
+    buf[4]  = 0xDE;                              /* PAN ID high                    */
+    buf[5]  = (uint8_t)(dst_addr & 0xFF);        /* Destination short addr low     */
+    buf[6]  = (uint8_t)((dst_addr >> 8) & 0xFF); /* Destination short addr high    */
+    buf[7]  = (uint8_t)(src_addr & 0xFF);        /* Source short addr low          */
+    buf[8]  = (uint8_t)((src_addr >> 8) & 0xFF); /* Source short addr high         */
+    buf[9]  = func;                              /* Function code                  */
+    buf[10] = 0;                                 /* Reserved                       */
+    buf[11] = 0;                                 /* Reserved                       */
 
     return FRAME_LEN_MIN;
 }
@@ -102,19 +104,51 @@ static bool validate_frame(const uint8_t *buf, uint16_t len, uint8_t expected_fu
  * Shared — DS-TWR distance computation
  * ========================================================================== */
 
+/**
+ * @brief Compute signed 32-bit timestamp delta, correctly handling
+ *        wraparound of the 32-bit DWM3000 counter (~8.6 ms at 499.2 MHz).
+ *
+ * Subtracts two uint32_t timestamps (later - earlier) modulo 2^32, then
+ * interprets the result as a signed offset:
+ *   - values 0 .. 0x7FFFFFFF  are positive (later >= earlier)
+ *   - values 0x80000000..0xFFFFFFFF are negative (later < earlier — wrap)
+ *
+ * @param later   The later timestamp (may have wrapped).
+ * @param earlier The earlier timestamp.
+ * @return Signed 64-bit delta in device time units.
+ */
+static int64_t ts_delta_s64(uint32_t later, uint32_t earlier)
+{
+    uint32_t diff_u32 = later - earlier;  /* modulo 2^32, correct across wrap */
+    if (diff_u32 > 0x80000000u) {
+        /* diff represents a time in the past (negative delta) */
+        return -(int64_t)(0xFFFFFFFFu - diff_u32 + 1u);
+    }
+    return (int64_t)diff_u32;
+}
+
 float twr_compute_distance(uint32_t poll_tx, uint32_t resp_rx, uint32_t final_tx,
                             uint32_t poll_rx, uint32_t resp_tx, uint32_t final_rx)
 {
-    int64_t Ra = (int64_t)resp_rx - (int64_t)poll_tx;
-    int64_t Rb = (int64_t)final_rx - (int64_t)resp_tx;
-    int64_t Da = (int64_t)final_tx - (int64_t)resp_rx;
-    int64_t Db = (int64_t)resp_tx - (int64_t)poll_rx;
+    /*
+     * Use unsigned subtraction first (handles 32-bit wraparound),
+     * then interpret as signed 64-bit for the DS-TWR formula.
+     */
+    int64_t Ra = ts_delta_s64(resp_rx, poll_tx);
+    int64_t Rb = ts_delta_s64(final_rx, resp_tx);
+    int64_t Da = ts_delta_s64(final_tx, resp_rx);
+    int64_t Db = ts_delta_s64(resp_tx, poll_rx);
     int64_t denom = Ra + Rb + Da + Db;
 
-    if (denom == 0) {
+    /* Denominator must be strictly positive (all deltas should be > 0). */
+    if (denom <= 0) {
         return -1.0f;
     }
 
+    /*
+     * Cast to int64_t before multiplication to avoid 32-bit overflow.
+     * The product of two round-trip times can exceed 2^31.
+     */
     int64_t tof_dtu = (Ra * Rb - Da * Db) / denom;
 
     /*
@@ -160,22 +194,28 @@ static uint32_t tag_timeout_start_ms = 0;
 /* ---- Flag: RX has been enabled for the current wait state ---- */
 static bool     tag_rx_enabled = false;
 
+/* ---- Exchange context — validated on incoming frames ---- */
+static uint16_t tag_active_anchor_addr = 0;  /* set when Poll is sent       */
+static uint8_t  tag_expected_seq = 0;         /* seq we expect in Response/Report */
+
 /* ==========================================================================
  * Tag — initialisation
  * ========================================================================== */
 
-void tag_twr_init(void)
+void tag_twr_init(uint16_t tag_addr)
 {
     dwt_setpanid(0xDECA);
-    dwt_setaddress16(TAG_SHORT_ADDR);
+    dwt_setaddress16(tag_addr);
     dwt_enableframefilter(DWT_FF_DATA_EN);
     dwt_setrxtimeout(RX_TIMEOUT_UUS);
 
-    tag_curr_anchor = 0;
-    tag_state       = TWR_IDLE;
-    tag_last_state  = TWR_TIMEOUT;  /* force re-entry on 1st process call */
-    tag_seq         = 0;
-    tag_rx_enabled  = false;
+    tag_curr_anchor         = 0;
+    tag_state               = TWR_IDLE;
+    tag_last_state          = TWR_TIMEOUT;  /* force re-entry on 1st process call */
+    tag_seq                 = 0;
+    tag_rx_enabled          = false;
+    tag_active_anchor_addr  = 0;
+    tag_expected_seq        = 0;
 }
 
 /* ==========================================================================
@@ -204,7 +244,11 @@ void tag_twr_process(void)
             {
                 uint8_t  tx_buf[FRAME_LEN_MIN];
                 uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst);
+                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst, TAG_SHORT_ADDR);
+
+                /* Save exchange context for incoming frame validation */
+                tag_active_anchor_addr = dst;
+                tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
                 dwt_writetxdata(len, tx_buf, 0);
                 dwt_writetxfctrl(len, 0, false);
@@ -223,7 +267,11 @@ void tag_twr_process(void)
             {
                 uint8_t  tx_buf[FRAME_LEN_MIN];
                 uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst);
+                uint8_t  len = build_addressed_frame(tx_buf, tag_seq++, FC_POLL, dst, TAG_SHORT_ADDR);
+
+                /* Save exchange context for incoming frame validation */
+                tag_active_anchor_addr = dst;
+                tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
                 dwt_writetxdata(len, tx_buf, 0);
                 dwt_writetxfctrl(len, 0, false);
@@ -257,7 +305,7 @@ void tag_twr_process(void)
 
                 uint8_t  tx_buf[FRAME_LEN_FULL];
                 uint16_t dst = ANCHOR_ADDR(tag_curr_anchor + 1);
-                (void)build_addressed_frame(tx_buf, tag_seq++, FC_FINAL, dst);
+                (void)build_addressed_frame(tx_buf, tag_seq++, FC_FINAL, dst, TAG_SHORT_ADDR);
 
                 uwb_pack_ts(tx_buf, TS_POLL_TX_IDX,  tag_poll_tx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_RX_IDX,  tag_resp_rx_ts);
@@ -266,8 +314,16 @@ void tag_twr_process(void)
                 dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
                 dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
 
-                dwt_setdelayedtrxtime(tag_final_tx_predicted);
+                /*
+                 * DW3000 dwt_setdelayedtrxtime() expects the TX time in
+                 * device time units right-shifted by 8 bits — the lower
+                 * 8 bits live in a sub-register managed by the driver.
+                 * The full 40-bit value (tag_final_tx_predicted) is still
+                 * packed into the Final frame via uwb_pack_ts() below.
+                 */
+                dwt_setdelayedtrxtime(tag_final_tx_predicted >> 8);
                 if (dwt_starttx(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED) != 0) {
+                    /* TX scheduling failed — tx_time already passed */
                     tag_twr_error_handler();
                 }
 
@@ -363,12 +419,22 @@ void tag_twr_process(void)
 bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 {
     if (!rx_buf || rx_len < FRAME_LEN_MIN) return false;
-    uint8_t func = rx_buf[9];
 
     switch (tag_state) {
 
     case TWR_WAIT_RESP:
         if (!validate_frame(rx_buf, rx_len, FC_RESP)) {
+            return false;
+        }
+        /* Verify source address (bytes 7-8, little-endian) */
+        {
+            uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            if (src != tag_active_anchor_addr) {
+                return false;
+            }
+        }
+        /* Verify sequence number */
+        if (rx_buf[2] != tag_expected_seq) {
             return false;
         }
         /* Save Response-RX timestamp */
@@ -382,6 +448,17 @@ bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
             return false;
         }
         if (rx_len < FRAME_LEN_FULL) {
+            return false;
+        }
+        /* Verify source address (bytes 7-8, little-endian) */
+        {
+            uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            if (src != tag_active_anchor_addr) {
+                return false;
+            }
+        }
+        /* Verify sequence number */
+        if (rx_buf[2] != tag_expected_seq) {
             return false;
         }
         /* Unpack anchor's 3 timestamps from Report frame */
@@ -453,23 +530,31 @@ static uint32_t anc_final_rx_ts = 0;
 static uint32_t anc_rx_start_ms = 0;
 static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
 
+/* ---- Exchange context — validated across Poll/Final ---- */
+static uint16_t anc_tag_addr = 0;         /* tag address from Poll          */
+static uint8_t  anc_expected_seq = 0;     /* seq from Poll                  */
+static uint16_t anc_my_addr = 0;          /* this anchor's short address     */
+
 /* ==========================================================================
  * Anchor — initialisation
  * ========================================================================== */
 
-void anchor_twr_init(void)
+void anchor_twr_init(uint8_t anchor_id)
 {
-    /* Use compile-time ANCHOR_ID (defaults to 1) for short-address assignment. */
-    uint16_t my_addr = ANCHOR_ADDR(ANCHOR_ID);
+    /* Derive short address from the runtime anchor ID. */
+    uint16_t my_addr = ANCHOR_ADDR(anchor_id);
 
     dwt_setpanid(0xDECA);
     dwt_setaddress16(my_addr);
     dwt_enableframefilter(DWT_FF_DATA_EN);
     dwt_setrxtimeout(RX_TIMEOUT_UUS);
 
-    anc_state      = ANC_RX_WAIT;
-    anc_last_state = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
-    anc_seq        = 0;
+    anc_state            = ANC_RX_WAIT;
+    anc_last_state       = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
+    anc_seq              = 0;
+    anc_tag_addr         = 0;
+    anc_expected_seq     = 0;
+    anc_my_addr          = my_addr;
 }
 
 /* ==========================================================================
@@ -499,13 +584,20 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_poll_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_MIN];
-                (void)build_addressed_frame(tx_buf, anc_seq++, FC_RESP, TAG_SHORT_ADDR);
+                (void)build_addressed_frame(tx_buf, anc_seq++, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
 
                 dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0);
                 dwt_writetxfctrl(FRAME_LEN_MIN, 0, false);
 
-                dwt_setdelayedtrxtime(tx_time);
+                /*
+                 * DW3000: TX time must be right-shifted by 8 bits
+                 * (lower 8 bits in sub-register). The raw 40-bit
+                 * value is used for timestamp reporting, not for
+                 * hardware scheduling.
+                 */
+                dwt_setdelayedtrxtime(tx_time >> 8);
                 if (dwt_starttx(DWT_START_TX_DELAYED) != 0) {
+                    /* TX scheduling failed — tx_time already passed */
                     anchor_twr_error_handler();
                 }
 
@@ -525,7 +617,7 @@ void anchor_twr_process(void)
                 uint32_t tx_time   = anc_final_rx_ts + delay_dtu;
 
                 uint8_t tx_buf[FRAME_LEN_FULL];
-                (void)build_addressed_frame(tx_buf, anc_seq++, FC_REPORT, TAG_SHORT_ADDR);
+                (void)build_addressed_frame(tx_buf, anc_seq++, FC_REPORT, TAG_SHORT_ADDR, anc_my_addr);
 
                 uwb_pack_ts(tx_buf, TS_POLL_RX_IDX,  anc_poll_rx_ts);
                 uwb_pack_ts(tx_buf, TS_RESP_TX_IDX,  anc_resp_tx_ts);
@@ -534,8 +626,15 @@ void anchor_twr_process(void)
                 dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
                 dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
 
-                dwt_setdelayedtrxtime(tx_time);
+                /*
+                 * DW3000: TX time must be right-shifted by 8 bits
+                 * (lower 8 bits in sub-register). The raw 40-bit
+                 * value is used for timestamp reporting, not for
+                 * hardware scheduling.
+                 */
+                dwt_setdelayedtrxtime(tx_time >> 8);
                 if (dwt_starttx(DWT_START_TX_DELAYED) != 0) {
+                    /* TX scheduling failed — tx_time already passed */
                     anchor_twr_error_handler();
                 }
 
@@ -580,6 +679,9 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
     case ANC_RX_WAIT:
         if (func == FC_POLL && validate_frame(rx_buf, rx_len, FC_POLL)) {
             anc_poll_rx_ts = dwt_readrxtimestamplo32();
+            /* Save tag address and sequence for Final verification */
+            anc_tag_addr     = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            anc_expected_seq = rx_buf[2];
             anc_state      = ANC_SEND_RESP;
             anc_last_state = ANC_RX_WAIT;
             anc_expecting_final = true;  /* now ready to accept the Final */
@@ -587,6 +689,21 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 
         } else if (func == FC_FINAL && anc_expecting_final
                    && validate_frame(rx_buf, rx_len, FC_FINAL)) {
+            /* Verify source address matches the tag that sent Poll */
+            {
+                uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+                if (src != anc_tag_addr) {
+                    return false;
+                }
+            }
+            /* Verify sequence matches the Poll seq */
+            if (rx_buf[2] != anc_expected_seq) {
+                return false;
+            }
+            /* Final frame must carry full timestamps */
+            if (rx_len < FRAME_LEN_FULL) {
+                return false;
+            }
             anc_final_rx_ts = dwt_readrxtimestamplo32();
             anc_state       = ANC_SEND_REPORT;
             anc_last_state  = ANC_RX_WAIT;

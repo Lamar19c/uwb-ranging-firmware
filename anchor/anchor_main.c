@@ -39,11 +39,19 @@ void anchor_main_init(void)
         printf("Config: using defaults\r\n");
     }
 
+    /* Validate role — force ANCHOR if config is wrong */
+    if (cfg.role != ROLE_ANCHOR) {
+        printf("Anchor: WARNING config role=%u, forcing ROLE_ANCHOR\r\n",
+               (unsigned)cfg.role);
+        cfg.role = ROLE_ANCHOR;
+    }
+
     uwb_radio_configure_channel(cfg.channel);
     uwb_radio_set_antenna_delay(cfg.tx_ant_delay, cfg.rx_ant_delay);
     uwb_radio_enable_interrupts();
 
-    anchor_twr_init();
+    /* Use the device ID from EEPROM config to set the radio short address */
+    anchor_twr_init(cfg.device_id);
 
     led_set_blink(LED_RUN, 1000, 1000);
 

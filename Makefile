@@ -3,27 +3,50 @@
 # STM32F103CBT6 (Cortex-M3, 72MHz, 128KB Flash, 20KB SRAM)
 #
 # Usage:
-#   make TAG=y           Build tag firmware
-#   make ANCHOR=y        Build anchor firmware
-#   make clean           Remove build artifacts
-#   make flash           Flash via stlink (requires st-flash)
+#   make TAG=y                   Build tag firmware (real driver)
+#   make ANCHOR=y                Build anchor firmware (real driver)
+#   make TAG=y UWB_STUB_MODE=1   Build tag firmware (stub, no RF)
+#   make ANCHOR=y UWB_STUB_MODE=1 Build anchor firmware (stub, no RF)
+#   make clean                   Remove all build artifacts
+#   make test                    Run host-based protocol tests
+#
+# Shell: requires Git Bash or MSYS2 (uses mkdir -p / rm -rf).
 # ==============================================================================
 
 # --- Validate configuration ------------------------------------------------
+ifdef TAG
+ifdef ANCHOR
+    $(error Cannot set both TAG=y and ANCHOR=y)
+endif
+endif
+
 ifeq ($(TAG), y)
     BUILD_MODE = TAG
     MODE_DEF   = -DTAG_MODE
-    TARGET_ELF = build/uwb_tag.elf
-    TARGET_BIN = build/uwb_tag.bin
-    TARGET_HEX = build/uwb_tag.hex
 else ifeq ($(ANCHOR), y)
     BUILD_MODE = ANCHOR
     MODE_DEF   = -DANCHOR_MODE
-    TARGET_ELF = build/uwb_anchor.elf
-    TARGET_BIN = build/uwb_anchor.bin
-    TARGET_HEX = build/uwb_anchor.hex
-else ifneq ($(MAKECMDGOALS), clean)
-    $(error Must specify TAG=y or ANCHOR=y (or use 'make clean'))
+else ifneq ($(filter clean test info,$(MAKECMDGOALS)),)
+    # clean / test / info targets do not require TAG or ANCHOR
+else
+    $(error Must specify TAG=y or ANCHOR=y)
+endif
+
+# --- Stub mode -------------------------------------------------------------
+ifeq ($(UWB_STUB_MODE), 1)
+    STUB_SUFFIX = _stub
+    STUB_DEF    = -DUWB_STUB_MODE
+else
+    STUB_SUFFIX =
+    STUB_DEF    =
+endif
+
+# --- Per-mode build directory ----------------------------------------------
+ifdef BUILD_MODE
+    BUILD_DIR  = build/$(BUILD_MODE)$(STUB_SUFFIX)
+    TARGET_ELF = $(BUILD_DIR)/uwb_$(BUILD_MODE)$(STUB_SUFFIX).elf
+    TARGET_BIN = $(BUILD_DIR)/uwb_$(BUILD_MODE)$(STUB_SUFFIX).bin
+    TARGET_HEX = $(BUILD_DIR)/uwb_$(BUILD_MODE)$(STUB_SUFFIX).hex
 endif
 
 # --- Toolchain -------------------------------------------------------------
@@ -43,6 +66,7 @@ FPUFLAGS  = -mfloat-abi=soft
 C_DEFS  = -DSTM32F103xB
 C_DEFS += -DUSE_HAL_DRIVER
 C_DEFS += $(MODE_DEF)
+C_DEFS += $(STUB_DEF)
 
 C_INCLUDES  = -ICore/Inc
 C_INCLUDES += -IApplication
@@ -64,9 +88,6 @@ CFLAGS  += -Wconversion -Wshadow -Wundef -Wcast-align
 CFLAGS  += -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS  += -MMD -MP -MF $(@:.o=.d)
 
-# Uncomment to build with stub Qorvo driver (no real RF):
-# C_DEFS += -DUWB_STUB_MODE
-
 # --- Assembler flags -------------------------------------------------------
 ASFLAGS  = $(CPUFLAGS) $(FPUFLAGS)
 ASFLAGS += -Wa,--warn
@@ -83,7 +104,7 @@ LDFLAGS  += -Wl,--start-group -lc -lm -Wl,--end-group
 
 # --- Source files ----------------------------------------------------------
 
-# Core HAL sources (user provides STM32CubeF1)
+# Core sources
 CORE_SRC  = Core/Src/main.c
 CORE_SRC += Core/Src/stm32f1xx_hal_msp.c
 CORE_SRC += Core/Src/stm32f1xx_it.c
@@ -109,7 +130,7 @@ HAL_SRC  += Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim.c
 HAL_SRC  += Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim_ex.c
 HAL_SRC  += Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_uart.c
 
-# Optional HAL extension sources (added if present in the driver tree)
+# Optional HAL extension sources
 HAL_SRC += $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi_ex.c)
 HAL_SRC += $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c_ex.c)
 
@@ -117,15 +138,29 @@ HAL_SRC += $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c_ex.c)
 APP_SRC  = Application/led_manager.c
 APP_SRC += Application/config_store.c
 
-# UWB driver sources
-UWB_SRC  = $(wildcard Drivers/UWB/dw3000_driver/dw3000.c)
-UWB_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_hal.c)
-UWB_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_spi.c)
-UWB_SRC += Drivers/UWB/dw3000_driver/deca_device_api.c
-UWB_SRC += Drivers/UWB/dw3000_port.c
-UWB_SRC += Drivers/UWB/deca_port.c
-UWB_SRC += Drivers/UWB/uwb_radio.c
-UWB_SRC += Drivers/UWB/uwb_twr.c
+# UWB driver sources — real Qorvo SDK files (must exist unless in STUB mode)
+UWB_REAL_SRC  = $(wildcard Drivers/UWB/dw3000_driver/dw3000.c)
+UWB_REAL_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_hal.c)
+UWB_REAL_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_spi.c)
+
+# UWB stub driver (only linked in stub mode)
+UWB_STUB_SRC  = Drivers/UWB/dw3000_driver/deca_device_api.c
+
+# UWB platform sources (always linked)
+UWB_PORT_SRC  = Drivers/UWB/dw3000_port.c
+UWB_PORT_SRC += Drivers/UWB/deca_port.c
+UWB_PORT_SRC += Drivers/UWB/uwb_radio.c
+UWB_PORT_SRC += Drivers/UWB/uwb_twr.c
+
+# --- Driver selection (stub vs real) ---------------------------------------
+ifeq ($(UWB_STUB_MODE), 1)
+    ifneq ($(UWB_REAL_SRC),)
+        $(warning UWB_STUB_MODE=1 but real Qorvo driver files found. Stub will be used but real files are also present.)
+    endif
+    UWB_SRC  = $(UWB_STUB_SRC) $(UWB_PORT_SRC)
+else
+    UWB_SRC  = $(UWB_REAL_SRC) $(UWB_PORT_SRC)
+endif
 
 # Role-specific sources
 ifeq ($(BUILD_MODE), TAG)
@@ -142,7 +177,6 @@ C_SOURCES  = $(CORE_SRC) $(HAL_SRC) $(APP_SRC) $(UWB_SRC) $(ROLE_SRC)
 ASM_SOURCES = $(STARTUP_SRC)
 
 # --- Generate object list --------------------------------------------------
-BUILD_DIR  = build
 OBJECTS    = $(addprefix $(BUILD_DIR)/, $(C_SOURCES:.c=.o))
 OBJECTS   += $(addprefix $(BUILD_DIR)/, $(ASM_SOURCES:.s=.o))
 
@@ -152,9 +186,9 @@ vpath %.s $(sort $(dir $(ASM_SOURCES)))
 
 # --- Build targets ---------------------------------------------------------
 
-.PHONY: all clean flash debug info
+.PHONY: all clean flash debug info test check-stub
 
-all: $(BUILD_DIR) $(TARGET_ELF) $(TARGET_BIN) $(TARGET_HEX)
+all: check-stub $(BUILD_DIR) $(TARGET_ELF) $(TARGET_BIN) $(TARGET_HEX)
 	@echo "=============================================="
 	@echo " BUILD COMPLETE: $(BUILD_MODE) mode"
 	@echo " ELF:  $(TARGET_ELF)"
@@ -162,6 +196,25 @@ all: $(BUILD_DIR) $(TARGET_ELF) $(TARGET_BIN) $(TARGET_HEX)
 	@echo " HEX:  $(TARGET_HEX)"
 	@echo "=============================================="
 	$(SIZE) $(TARGET_ELF)
+
+# --- Stub mode check -------------------------------------------------------
+check-stub:
+ifeq ($(UWB_STUB_MODE), 1)
+	@echo "=============================================="
+	@echo " RADIO DRIVER: STUB / NO RF                   "
+	@echo "=============================================="
+else
+ifneq ($(UWB_REAL_SRC),)
+	@echo "=============================================="
+	@echo " RADIO DRIVER: Qorvo DW3000 (real)            "
+	@echo "=============================================="
+else
+	$(error Real Qorvo DW3000 driver not found. \
+	        Expected: Drivers/UWB/dw3000_driver/dw3000.c, dw3000_hal.c, dw3000_spi.c \
+	        from https://github.com/Decawave/decawave-uwb-dw3000-c. \
+	        To build without real RF, use: UWB_STUB_MODE=1)
+endif
+endif
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -179,6 +232,7 @@ $(BUILD_DIR)/%.o: %.c
 
 # --- Assembly compilation --------------------------------------------------
 $(BUILD_DIR)/%.o: %.s
+	@mkdir -p $(dir $@)
 	@echo "AS  $(notdir $<)"
 	$(AS) -c $(ASFLAGS) -o $@ $<
 
@@ -201,15 +255,22 @@ debug: $(TARGET_ELF)
 # --- Info ------------------------------------------------------------------
 info:
 	@echo "Build mode:     $(BUILD_MODE)"
+	@echo "Stub mode:      $(if $(UWB_STUB_MODE),YES,NO)"
 	@echo "Target ELF:     $(TARGET_ELF)"
-	@echo "Target BIN:     $(TARGET_BIN)"
+	@echo "Build dir:      $(BUILD_DIR)"
 	@echo "Object count:   $(words $(OBJECTS))"
-	@echo "CFLAGS:         $(CFLAGS)"
 
 # --- Clean -----------------------------------------------------------------
 clean:
 	@echo "Cleaning build artifacts..."
-	rm -rf $(BUILD_DIR)
+	rm -rf build/
 
-# --- Dependency generation (optional) --------------------------------------
--include $(wildcard $(BUILD_DIR)/*.d)
+# --- Host tests ------------------------------------------------------------
+test:
+	@echo "=== Running host-based protocol tests ==="
+	gcc -Wall -Wextra -Wconversion -std=c11 \
+	    -Itests/stubs -Ishared -IDrivers/UWB \
+	    -o build/test_protocol tests/test_protocol.c \
+	    Drivers/UWB/uwb_twr.c \
+	    && build/test_protocol
+	@echo "=== All host tests passed ==="

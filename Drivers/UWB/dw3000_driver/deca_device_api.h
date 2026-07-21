@@ -47,6 +47,9 @@ typedef int64_t   int64;
 #define DWT_LOADUCODE           0x01u   /**< Load LDE microcode on init       */
 #define DWT_LOADNONE            0x00u   /**< Skip microcode (persistent)      */
 
+#define DWT_SUCCESS              0      /**< Qorvo API call succeeded           */
+#define DWT_ERROR               -1      /**< Qorvo API call failed              */
+
 #define DWT_PRF_16M             16
 #define DWT_PRF_64M             64
 

@@ -44,7 +44,6 @@ static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_I2C1_Init(void);
-static void MX_EXTI0_Init(void);
 static void MX_SysTick_Init(void);
 
 /* ==========================================================================
@@ -61,7 +60,6 @@ int main(void)
     MX_SPI1_Init();
     MX_I2C1_Init();
     MX_USART2_UART_Init();
-    MX_EXTI0_Init();
     MX_SysTick_Init();
 
     led_init();
@@ -160,11 +158,17 @@ static void MX_GPIO_Init(void)
     HAL_GPIO_Init(GPIOB, &g);
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
 
-    /* ── Port B: DWM_IRQ (PB0, input, EXTI0 in MX_EXTI0_Init) ── */
-    g.Mode  = GPIO_MODE_INPUT;
+    /* ── Port B: DWM_IRQ (PB0, EXTI0 rising edge) ── */
+    g.Mode  = GPIO_MODE_IT_RISING;
     g.Pull  = GPIO_NOPULL;
     g.Pin   = GPIO_PIN_0;
     HAL_GPIO_Init(GPIOB, &g);
+
+    /* Map PB0 to EXTI0 via AFIO and configure interrupt */
+    __HAL_RCC_AFIO_CLK_ENABLE();
+    __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_0);
+    HAL_NVIC_SetPriority(EXTI0_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 
     /* ── Port A: DWM_CS (PA4, push-pull, default high) ── */
     g.Mode  = GPIO_MODE_OUTPUT_PP;
@@ -214,19 +218,6 @@ static void MX_I2C1_Init(void)
     hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
     hi2c1.Init.NoStretchMode   = I2C_NOSTRETCH_DISABLE;
     HAL_I2C_Init(&hi2c1);
-}
-
-/* ==========================================================================
- * EXTI0: PB0 rising edge — DWM3000 IRQ
- * ========================================================================== */
-
-static void MX_EXTI0_Init(void)
-{
-    /* EXTI line is configured in stm32f1xx_hal_msp.c via the AFIO_EXTICR
-     * register during HAL_GPIO_Init for PB0. Here we just enable/configure
-     * the interrupt in NVIC. */
-    HAL_NVIC_SetPriority(EXTI0_IRQn, 5, 0);
-    HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 }
 
 /* ==========================================================================

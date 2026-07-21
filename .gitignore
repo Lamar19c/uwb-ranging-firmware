@@ -20,12 +20,5 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# CubeMX generated (user should regenerate)
-Core/Src/stm32f1xx_it.c
-Core/Src/stm32f1xx_hal_msp.c
-Core/Src/system_stm32f1xx.c
-Core/Src/startup_stm32f103xb.s
-Core/Inc/stm32f1xx_hal_conf.h
-Core/Inc/stm32f1xx_it.h
-Drivers/STM32F1xx_HAL_Driver/
-Drivers/CMSIS/
+# Backup files
+*.bak

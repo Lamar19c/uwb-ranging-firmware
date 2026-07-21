@@ -183,6 +183,13 @@ bool config_load(device_config_t *cfg)
         return false;
     }
 
+    /* 3b. Verify length field matches expected struct size */
+    if (temp.length != sizeof(device_config_t)) {
+        printf("Config: length mismatch (%u != %u)\r\n",
+               (unsigned)temp.length, (unsigned)sizeof(device_config_t));
+        return false;
+    }
+
     /* 4. Verify CRC32 (compute over all fields except crc32 itself) */
     stored_crc  = temp.crc32;
     temp.crc32  = 0;
@@ -209,6 +216,22 @@ bool config_load(device_config_t *cfg)
     if (temp.device_id < 1 || temp.device_id > ANCHOR_COUNT) {
         printf("Config: invalid device_id %u (valid 1..%u)\r\n",
                (unsigned)temp.device_id, ANCHOR_COUNT);
+        return false;
+    }
+
+    if (temp.gps_baud < 9600) {
+        printf("Config: invalid gps_baud %lu (min 9600)\r\n",
+               (unsigned long)temp.gps_baud);
+        return false;
+    }
+
+    if (temp.tx_ant_delay == 0) {
+        printf("Config: tx_ant_delay is zero\r\n");
+        return false;
+    }
+
+    if (temp.rx_ant_delay == 0) {
+        printf("Config: rx_ant_delay is zero\r\n");
         return false;
     }
 

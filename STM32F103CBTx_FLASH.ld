@@ -69,7 +69,7 @@ SECTIONS
     {
         . = ALIGN(4);
         PROVIDE(__exidx_start = .);
-        *(.ARM.exidx*)
+        *(.ARM.exidx* .gnu.linkonce.armexidx.*)
         PROVIDE(__exidx_end = .);
         . = ALIGN(4);
     } > FLASH

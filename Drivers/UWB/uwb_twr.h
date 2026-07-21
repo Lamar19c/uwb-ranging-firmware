@@ -64,8 +64,11 @@ typedef struct {
  * Tag API
  * ========================================================================== */
 
-/** One-time initialisation (PAN-ID, short address, initial state). */
-void tag_twr_init(void);
+/**
+ * @brief  One-time initialisation (PAN-ID, short address, initial state).
+ * @param  tag_addr  16-bit short address to assign to the tag radio.
+ */
+void tag_twr_init(uint16_t tag_addr);
 
 /** Main-loop tick: advance the tag state machine. */
 void tag_twr_process(void);
@@ -85,8 +88,12 @@ void tag_twr_tx_done_handler(void);
  * Anchor API
  * ========================================================================== */
 
-/** One-time initialisation. */
-void anchor_twr_init(void);
+/**
+ * @brief  One-time initialisation.
+ * @param  anchor_id  Unique anchor identifier (1..ANCHOR_COUNT).
+ *                    Used to derive the short address via ANCHOR_ADDR().
+ */
+void anchor_twr_init(uint8_t anchor_id);
 
 /** Main-loop tick: advance the anchor state machine. */
 void anchor_twr_process(void);

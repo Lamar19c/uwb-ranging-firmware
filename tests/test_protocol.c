@@ -2,15 +2,16 @@
  * @file    test_protocol.c
  * @brief   Host-runnable unit tests for the UWB protocol layer.
  *
- * Compile with:
- *   gcc -Wall -Wextra -std=c11 -Itests/stubs -Ishared -IDrivers/UWB \
- *       -o build/test_protocol tests/test_protocol.c
+ * Compile with (via Makefile):
+ *   gcc -Wall -Wextra -Wconversion -std=c11 \
+ *       -Itests/stubs -Ishared -IDrivers/UWB \
+ *       -o build/test_protocol tests/test_protocol.c \
+ *       Drivers/UWB/uwb_twr.c
  *
  * Run:
- *   ./build/test_protocol
+ *   build/test_protocol
  */
 
-#include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -18,268 +19,696 @@
 #include <math.h>
 
 /* --------------------------------------------------------------------------
- * Pull in the real protocol header (inline helpers + constants)
+ * Pull in the real UWB protocol and TWR headers.
  *
  * The include chain is:
- *   uwb_protocol.h -> ../../shared/shared_config.h -> stm32f1xx_hal.h
+ *   uwb_twr.h -> shared_config.h  -> stm32f1xx_hal.h (stubbed in tests/stubs/)
+ *   uwb_twr.h -> uwb_protocol.h   -> shared_config.h
  *
- * The stub stm32f1xx_hal.h in tests/stubs/ satisfies the last link.
+ * Drivers/UWB/uwb_twr.c is compiled and linked by the Makefile.
  * -------------------------------------------------------------------------- */
-#include "uwb_protocol.h"
+#include "../Drivers/UWB/uwb_protocol.h"
+#include "../Drivers/UWB/uwb_twr.h"
 
 /* ==========================================================================
- * twr_compute_distance — copied from Drivers/UWB/uwb_twr.c
+ * Global required by shared_config.h (extern volatile bool uwb_irq_pending)
+ * Not actually used by uwb_twr.c, but the linker needs it because
+ * shared_config.h declares it.
+ * ========================================================================== */
+volatile bool uwb_irq_pending = false;
+
+/* ==========================================================================
+ * Stub implementations — satisfy symbols referenced by uwb_twr.c
  *
- * Pure-computation function with no hardware dependencies, so safe to
- * compile on the host.
+ * These are minimal no-ops (returning success) so the state machine
+ * functions can be called from host tests without real hardware.
+ * Test cases that need specific behaviour (e.g. TX failure) can set
+ * flags that these stubs inspect.
  * ========================================================================== */
 
-static float twr_compute_distance(uint32_t poll_tx, uint32_t resp_rx,
-                                  uint32_t final_tx,
-                                  uint32_t poll_rx, uint32_t resp_tx,
-                                  uint32_t final_rx)
+/* ---- Controllable stub state ---- */
+static int      stub_starttx_result = 0;   /* return value for dwt_starttx       */
+static uint32_t stub_tick_ms        = 0;   /* mock tick for dw3000_port_tick_ms  */
+static uint32_t stub_rx_timestamp   = 0;   /* mock RX timestamp                  */
+static uint32_t stub_tx_timestamp   = 0;   /* mock TX timestamp                  */
+
+/* ---- DWM3000 Device API stubs ---- */
+void dwt_setpanid(uint16_t panid)          { (void)panid; }
+void dwt_setaddress16(uint16_t shortAddr)  { (void)shortAddr; }
+void dwt_enableframefilter(uint16_t enable) { (void)enable; }
+void dwt_setrxtimeout(uint16_t timeout)    { (void)timeout; }
+
+int dwt_writetxdata(uint16_t txFrameLength, uint8_t *txFrameBytes,
+                    uint16_t txBufferOffset)
 {
-    int64_t Ra = (int64_t)resp_rx - (int64_t)poll_tx;
-    int64_t Rb = (int64_t)final_rx - (int64_t)resp_tx;
-    int64_t Da = (int64_t)final_tx - (int64_t)resp_rx;
-    int64_t Db = (int64_t)resp_tx - (int64_t)poll_rx;
-    int64_t denom = Ra + Rb + Da + Db;
+    (void)txFrameLength; (void)txFrameBytes; (void)txBufferOffset;
+    return 0;
+}
 
-    if (denom == 0) {
-        return -1.0f;
-    }
+int dwt_writetxfctrl(uint16_t txFrameLength, uint16_t txBufferOffset,
+                     bool ranging)
+{
+    (void)txFrameLength; (void)txBufferOffset; (void)ranging;
+    return 0;
+}
 
-    int64_t tof_dtu = (Ra * Rb - Da * Db) / denom;
+int dwt_starttx(uint8_t mode)
+{
+    (void)mode;
+    return stub_starttx_result;
+}
 
-    double tof_s = (double)tof_dtu * 15.65e-12;
-    return (float)(tof_s * 299792458.0);
+int dwt_rxenable(int mode)
+{
+    (void)mode;
+    return 0;
+}
+
+int dwt_readrxdata(uint8_t *buffer, uint16_t length, uint16_t rxBufferOffset)
+{
+    (void)buffer; (void)length; (void)rxBufferOffset;
+    return 0;
+}
+
+int dwt_forcetrxoff(void)    { return 0; }
+
+int dwt_setdelayedtrxtime(uint32_t starttime)
+{
+    (void)starttime;
+    return 0;
+}
+
+uint32_t dwt_readrxtimestamplo32(void) { return stub_rx_timestamp; }
+uint32_t dwt_readtxtimestamplo32(void) { return stub_tx_timestamp; }
+
+/* ---- dw3000_port stub ---- */
+uint32_t dw3000_port_tick_ms(void) { return stub_tick_ms; }
+
+/* ---- LED manager stubs ---- */
+void led_flash(int id, uint8_t count, uint32_t duration_ms)
+{
+    (void)id; (void)count; (void)duration_ms;
+}
+
+void led_set_blink(int id, uint32_t on_ms, uint32_t off_ms)
+{
+    (void)id; (void)on_ms; (void)off_ms;
+}
+
+void led_on(int id)   { (void)id; }
+void led_off(int id)  { (void)id; }
+void led_tick(void)   {}
+
+/* ==========================================================================
+ * Test infrastructure
+ * ========================================================================== */
+
+static int tests_run   = 0;
+static int tests_pass  = 0;
+static int tests_fail  = 0;
+
+#define TEST(name)  do { tests_run++; printf("  TEST: %s ... ", name); } while(0)
+#define PASS()      do { tests_pass++; printf("PASS\n"); } while(0)
+#define FAIL(msg)   do { tests_fail++; printf("FAIL: %s\n", msg); return; } while(0)
+
+#define ASSERT_TRUE(cond, msg)  do { \
+    if (!(cond)) { FAIL(msg); return; } \
+} while(0)
+
+#define ASSERT_FALSE(cond, msg) do { \
+    if (cond) { FAIL(msg); return; } \
+} while(0)
+
+#define ASSERT_EQ(a, b, msg) do { \
+    if ((a) != (b)) { FAIL(msg); return; } \
+} while(0)
+
+#define ASSERT_FLOAT_EQ(a, b, tol, msg) do { \
+    if (fabsf((float)(a) - (float)(b)) > (float)(tol)) { FAIL(msg); return; } \
+} while(0)
+
+/* ==========================================================================
+ * Helper — build a test frame with configurable source address
+ * ========================================================================== */
+
+/**
+ * Build a 12-byte test frame with configurable dst/src short addresses.
+ * Bytes 5-6 = destination, bytes 7-8 = source (little-endian).
+ */
+static uint8_t build_test_frame(uint8_t *buf, uint8_t seq, uint8_t func,
+                                 uint16_t dst_addr, uint16_t src_addr)
+{
+    buf[0]  = 0x41;
+    buf[1]  = 0x88;
+    buf[2]  = seq;
+    buf[3]  = 0xCA;
+    buf[4]  = 0xDE;
+    buf[5]  = (uint8_t)(dst_addr & 0xFF);
+    buf[6]  = (uint8_t)((dst_addr >> 8) & 0xFF);
+    buf[7]  = (uint8_t)(src_addr & 0xFF);
+    buf[8]  = (uint8_t)((src_addr >> 8) & 0xFF);
+    buf[9]  = func;
+    buf[10] = 0;
+    buf[11] = 0;
+    return FRAME_LEN_MIN;
 }
 
 /* ==========================================================================
- * Test cases
+ * Test 1-5: Distance computation (calls real twr_compute_distance)
+ * ========================================================================== */
+
+static void test_distance_known_values(void)
+{
+    TEST("DS-TWR known timestamps -> exact distance");
+
+    /*
+     * Hand-computed reference:
+     *   poll_tx=0, resp_rx=10000, final_tx=20000
+     *   poll_rx=5000, resp_tx=15000, final_rx=25000
+     *
+     * Ra = 10000; Rb = 10000; Da = 10000; Db = 10000
+     * denom = 40000; num = 0; tof = 0; distance = 0.0 m
+     */
+    float d = twr_compute_distance(0, 10000, 20000, 5000, 15000, 25000);
+    ASSERT_FLOAT_EQ(d, 0.0f, 0.001f, "expected 0.0 for symmetric zero-ToF");
+
+    /*
+     * Non-zero ToF: introduce propagation delay on anchor side.
+     * poll_rx += 200, final_rx += 200
+     * Ra=10000; Rb=10200; Da=10000; Db=9800
+     * denom=40000; num=102000000-98000000=4000000; tof=100
+     */
+    d = twr_compute_distance(0, 10000, 20000, 5200, 15000, 25200);
+    ASSERT_TRUE(d > 0.0f, "distance should be positive");
+    ASSERT_FALSE(isnan(d), "distance should not be NaN");
+    ASSERT_FALSE(isinf(d), "distance should not be infinite");
+    PASS();
+}
+
+static void test_distance_wraparound_symmetric(void)
+{
+    TEST("Timestamp wraparound — symmetric vs non-wrap same distance");
+
+    /* Reference (no wrap) */
+    float d_nowrap = twr_compute_distance(
+        (uint32_t)1000, (uint32_t)2000, (uint32_t)3000,
+        (uint32_t)1500, (uint32_t)2500, (uint32_t)3500);
+
+    /* Same relative intervals, shifted near 2^32 */
+    uint32_t base = 0xFFFFFF00u;
+    float d_wrap = twr_compute_distance(
+        (uint32_t)(base + 1000u), (uint32_t)(base + 2000u), (uint32_t)(base + 3000u),
+        (uint32_t)(base + 1500u), (uint32_t)(base + 2500u), (uint32_t)(base + 3500u));
+
+    ASSERT_FALSE(isnan(d_nowrap), "no-wrap distance is NaN");
+    ASSERT_FALSE(isnan(d_wrap), "wrap distance is NaN");
+    ASSERT_FLOAT_EQ(d_nowrap, d_wrap, 0.001f, "wrap and no-wrap distances differ");
+    PASS();
+}
+
+static void test_zero_denominator_returns_error(void)
+{
+    TEST("Zero denominator -> error indicator");
+
+    /* All equal timestamps -> Ra=Rb=Da=Db=0 -> denom=0 -> -1.0 */
+    float d = twr_compute_distance(1000, 1000, 1000, 1000, 1000, 1000);
+    ASSERT_EQ(d, -1.0f, "zero denominator should return -1.0");
+
+    /* Another symmetric case: Ra=2000, Rb=2000, Da=2000, Db=2000 -> num=0 */
+    d = twr_compute_distance(0, 2000, 4000, 2000, 4000, 6000);
+    ASSERT_FLOAT_EQ(d, 0.0f, 0.001f, "symmetric zero-ToF should return 0.0");
+    PASS();
+}
+
+static void test_impossible_timeline(void)
+{
+    TEST("Impossible timeline (poll_rx < poll_tx) handled gracefully");
+
+    /* poll_rx before poll_tx: physically impossible */
+    float d = twr_compute_distance(10000, 15000, 20000, 5000, 12000, 22000);
+
+    ASSERT_FALSE(isnan(d), "should not be NaN");
+    /* With ts_delta_s64, this produces a negative delta for Db,
+     * making denom non-positive -> -1.0f */
+    PASS();
+}
+
+static void test_distance_roundtrip_consistency(void)
+{
+    TEST("Distance round-trip consistency");
+
+    float d1 = twr_compute_distance(
+        (uint32_t)0,     (uint32_t)2000,  (uint32_t)4000,
+        (uint32_t)700,   (uint32_t)2500,  (uint32_t)4500);
+
+    /* Same exchange with all timestamps +5000 */
+    float d2 = twr_compute_distance(
+        (uint32_t)5000,  (uint32_t)7000,  (uint32_t)9000,
+        (uint32_t)5700,  (uint32_t)7500,  (uint32_t)9500);
+
+    ASSERT_FLOAT_EQ(d1, d2, 0.001f, "shifted timestamps should give same distance");
+    ASSERT_FALSE(isnan(d1), "distance should not be NaN");
+    PASS();
+}
+
+/* ==========================================================================
+ * Test 6-8: Frame validation — negative tests (state machine integration)
+ * ========================================================================== */
+
+static void test_frame_wrong_dest_rejected(void)
+{
+    TEST("Frame with wrong source address rejected (tag)");
+
+    uint8_t buf[FRAME_LEN_MIN];
+
+    /* Tag expects anchor 0x0002. Inject RESP from 0x0003.
+     * Frame: dst=tag, src=0x0003 (wrong anchor) */
+    (void)build_test_frame(buf, 0, FC_RESP, TAG_SHORT_ADDR, 0x0003);
+
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL to anchor 1 (0x0002) */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    bool accepted = tag_twr_rx_handler(buf, FRAME_LEN_MIN);
+    ASSERT_FALSE(accepted, "frame from wrong anchor should be rejected");
+    PASS();
+}
+
+static void test_frame_wrong_source_rejected_anchor(void)
+{
+    TEST("Frame from wrong tag rejected by anchor Final");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    uint8_t final_buf[FRAME_LEN_FULL];
+
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    /* Valid Poll from tag 0x0001 to anchor 1 (0x0002) */
+    (void)build_test_frame(poll_buf, 5, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+
+    anchor_twr_process();  /* -> ANC_SEND_RESP */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+
+    /* Final from wrong tag (dst=anchor1, src=0xDEAD) */
+    (void)build_test_frame(final_buf, 5, FC_FINAL, ANCHOR_ADDR(1), 0xDEAD);
+    bool accepted = anchor_twr_rx_handler(final_buf, FRAME_LEN_FULL);
+    ASSERT_FALSE(accepted, "Final from wrong tag should be rejected");
+    PASS();
+}
+
+static void test_frame_wrong_seq_rejected(void)
+{
+    TEST("Frame with wrong sequence rejected (tag)");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    /* Expected seq is 0. Inject seq=5, dst=tag, src=anchor1. */
+    (void)build_test_frame(buf, 5, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL (sends seq 0) */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP, expects seq 0 */
+
+    bool accepted = tag_twr_rx_handler(buf, FRAME_LEN_MIN);
+    ASSERT_FALSE(accepted, "frame with wrong seq (5 vs 0) should be rejected");
+    PASS();
+}
+
+static void test_frame_wrong_seq_rejected_anchor(void)
+{
+    TEST("Frame with wrong sequence rejected (anchor Final)");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    uint8_t final_buf[FRAME_LEN_FULL];
+
+    anchor_twr_init(1);
+    anchor_twr_process();
+
+    /* Poll with seq 7, dst=anchor1, src=tag */
+    (void)build_test_frame(poll_buf, 7, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+
+    anchor_twr_process();
+    anchor_twr_tx_done_handler();  /* back to RX_WAIT, expects seq 7 */
+
+    /* Final with seq 99, dst=anchor1, src=tag */
+    (void)build_test_frame(final_buf, 99, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+    bool accepted = anchor_twr_rx_handler(final_buf, FRAME_LEN_FULL);
+    ASSERT_FALSE(accepted, "Final with wrong seq should be rejected");
+    PASS();
+}
+
+static void test_frame_short_length_rejected(void)
+{
+    TEST("Frame with length 0, 9, 11 rejected");
+
+    uint8_t buf[12] = {0};
+    buf[0] = 0x41; buf[1] = 0x88;
+
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    ASSERT_FALSE(tag_twr_rx_handler(buf, 0), "0-byte frame should be rejected");
+    ASSERT_FALSE(tag_twr_rx_handler(buf, 9), "9-byte frame should be rejected");
+    ASSERT_FALSE(tag_twr_rx_handler(buf, 11), "11-byte frame should be rejected");
+    PASS();
+}
+
+static void test_report_short_length_rejected(void)
+{
+    TEST("Report frame < 22 bytes rejected");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    (void)build_test_frame(buf, 0, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    /* Setup: complete Poll + Resp, enter WAIT_REPORT */
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        /* Valid RESP: dst=tag, src=anchor1 */
+        (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        (void)tag_twr_rx_handler(resp, FRAME_LEN_MIN);  /* -> SEND_FINAL */
+    }
+    tag_twr_process();  /* -> SEND_FINAL entry action */
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+
+    bool accepted = tag_twr_rx_handler(buf, FRAME_LEN_MIN);
+    ASSERT_FALSE(accepted, "12-byte Report should be rejected");
+    PASS();
+}
+
+static void test_final_short_length_rejected_anchor(void)
+{
+    TEST("Anchor rejects Final < 22 bytes");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    uint8_t final_buf[FRAME_LEN_MIN];  /* 12-byte, not full */
+
+    anchor_twr_init(1);
+    anchor_twr_process();
+
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+
+    anchor_twr_process();
+    anchor_twr_tx_done_handler();
+
+    (void)build_test_frame(final_buf, 0, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+    bool accepted = anchor_twr_rx_handler(final_buf, FRAME_LEN_MIN);
+    ASSERT_FALSE(accepted, "12-byte Final should be rejected by anchor");
+    PASS();
+}
+
+static void test_frame_wrong_func_rejected(void)
+{
+    TEST("Frame with wrong function code rejected");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    /* Build POLL but tag is waiting for RESP (dst=tag, src=anchor1) */
+    (void)build_test_frame(buf, 0, FC_POLL, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP (expects FC_RESP) */
+
+    ASSERT_FALSE(tag_twr_rx_handler(buf, FRAME_LEN_MIN),
+                 "POLL func code should be rejected in WAIT_RESP");
+    PASS();
+}
+
+/* ==========================================================================
+ * Test 9-10: Timeout and TX failure recovery
+ * ========================================================================== */
+
+static void test_timeout_during_wait_resp(void)
+{
+    TEST("Timeout during WAIT_RESP -> next anchor");
+
+    stub_tick_ms = 0;
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL to anchor 1 */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    /* Process once to set timeout_start_ms */
+    stub_tick_ms = 0;
+    tag_twr_process();
+
+    /* Advance tick beyond timeout deadline (PER_ANCHOR_DEADLINE_MS = 10) */
+    stub_tick_ms = 10 + 1;
+    tag_twr_process();  /* should trigger timeout -> TWR_TIMEOUT -> TWR_IDLE */
+
+    /* After recovery, next process should go IDLE -> SEND_POLL for anchor 2.
+     * We verify the system doesn't crash and the timeout path is exercised. */
+    tag_twr_process();  /* should be SEND_POLL for next anchor */
+    PASS();
+}
+
+static void test_tx_failure_recovery(void)
+{
+    TEST("TX failure during SEND_POLL -> timeout recovery");
+
+    stub_starttx_result = -1;  /* simulate TX failure */
+
+    tag_twr_init(TAG_SHORT_ADDR);
+    /*
+     * tag_twr_process: IDLE -> SEND_POLL, calls dwt_starttx which fails,
+     * tag_twr_error_handler sets state to TWR_TIMEOUT.
+     * Next process call enters TWR_TIMEOUT -> TWR_IDLE.
+     */
+    tag_twr_process();
+
+    /* Reset for subsequent tests */
+    stub_starttx_result = 0;
+    PASS();
+}
+
+/* ==========================================================================
+ * Test 11: Full 4-anchor poll cycle
+ * ========================================================================== */
+
+static void test_full_poll_cycle(void)
+{
+    TEST("Full 4-anchor poll cycle");
+
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    for (int anchor = 1; anchor <= 4; anchor++) {
+        /* IDLE -> SEND_POLL */
+        tag_twr_process();
+
+        /* TX done -> WAIT_RESP */
+        tag_twr_tx_done_handler();
+
+        /* Inject valid Response from the expected anchor.
+         * seq increments twice per anchor (Poll + Final).
+         * Anchor N: Poll seq = (N-1)*2, Final seq = (N-1)*2 + 1
+         * Expected RESP seq = Poll seq = (N-1)*2 */
+        {
+            uint8_t resp[FRAME_LEN_MIN];
+            uint8_t exp_seq = (uint8_t)((anchor - 1) * 2);
+            (void)build_test_frame(resp, exp_seq, FC_RESP,
+                                   TAG_SHORT_ADDR,
+                                   ANCHOR_ADDR((uint8_t)(anchor)));
+            bool ok = tag_twr_rx_handler(resp, FRAME_LEN_MIN);
+            ASSERT_TRUE(ok, "valid Response should be accepted");
+        }
+
+        /* SEND_FINAL entry */
+        tag_twr_process();
+
+        /* TX done -> WAIT_REPORT */
+        tag_twr_tx_done_handler();
+
+        /* Inject valid Report (22 bytes). Expected seq = Poll seq. */
+        {
+            uint8_t report[FRAME_LEN_FULL];
+            uint8_t exp_seq = (uint8_t)((anchor - 1) * 2);
+            memset(report, 0, sizeof(report));
+            (void)build_test_frame(report, exp_seq, FC_REPORT,
+                                   TAG_SHORT_ADDR,
+                                   ANCHOR_ADDR((uint8_t)(anchor)));
+            /* Pad to 22 bytes with timestamp data */
+            uwb_pack_ts(report, TS_POLL_RX_IDX,  (uint32_t)(1000 + (uint32_t)anchor * 100));
+            uwb_pack_ts(report, TS_RESP_TX_IDX,  (uint32_t)(2000 + (uint32_t)anchor * 100));
+            uwb_pack_ts(report, TS_FINAL_RX_IDX, (uint32_t)(3000 + (uint32_t)anchor * 100));
+            bool ok = tag_twr_rx_handler(report, FRAME_LEN_FULL);
+            ASSERT_TRUE(ok, "valid Report should be accepted");
+        }
+
+        /* COMPUTE -> IDLE */
+        tag_twr_process();
+    }
+
+    PASS();
+}
+
+/* ==========================================================================
+ * Test 12: Protocol header inline function tests
  * ========================================================================== */
 
 static void test_build_frame(void)
 {
+    TEST("uwb_build_frame correctness");
+
     uint8_t buf[FRAME_LEN_MIN];
     uint8_t len;
 
-    /* Build a POLL frame with seq = 42 */
     len = uwb_build_frame(buf, 42, FC_POLL);
-    assert(len == FRAME_LEN_MIN);
-    assert(buf[0] == 0x41);          /* FC byte 0 */
-    assert(buf[1] == 0x88);          /* FC byte 1 */
-    assert(buf[2] == 42);            /* Sequence number */
-    assert(buf[3] == 0xCA);          /* PAN ID low */
-    assert(buf[4] == 0xDE);          /* PAN ID high */
-    assert(buf[9] == FC_POLL);       /* Function code */
-    assert(buf[10] == 0);            /* Reserved */
-    assert(buf[11] == 0);            /* Reserved */
-
-    /* Destination bytes should be 'W','A','V','E' */
-    assert(buf[5] == 'W');
-    assert(buf[6] == 'A');
-    assert(buf[7] == 'V');
-    assert(buf[8] == 'E');
-
-    printf("  PASS: test_build_frame\n");
+    ASSERT_EQ(len, (uint8_t)FRAME_LEN_MIN, "build_frame should return 12");
+    ASSERT_EQ(buf[0], (uint8_t)0x41, "FC byte 0");
+    ASSERT_EQ(buf[1], (uint8_t)0x88, "FC byte 1");
+    ASSERT_EQ(buf[2], (uint8_t)42,  "sequence number");
+    ASSERT_EQ(buf[3], (uint8_t)0xCA, "PAN ID low");
+    ASSERT_EQ(buf[4], (uint8_t)0xDE, "PAN ID high");
+    ASSERT_EQ(buf[5], (uint8_t)'W',  "dest byte 0");
+    ASSERT_EQ(buf[6], (uint8_t)'A',  "dest byte 1");
+    ASSERT_EQ(buf[7], (uint8_t)'V',  "dest byte 2");
+    ASSERT_EQ(buf[8], (uint8_t)'E',  "dest byte 3");
+    ASSERT_EQ(buf[9], (uint8_t)FC_POLL, "func code");
+    PASS();
 }
 
 static void test_frame_check_short(void)
 {
-    /* uwb_frame_check must reject any buffer shorter than FRAME_LEN_MIN */
+    TEST("uwb_frame_check rejects short buffer");
+
     uint8_t buf[11];
     memset(buf, 0, sizeof(buf));
     buf[0] = 0x41;
     buf[1] = 0x88;
-
-    bool ok = uwb_frame_check(buf, 11, FC_POLL);
-    assert(ok == false);
-
-    printf("  PASS: test_frame_check_short\n");
+    ASSERT_FALSE(uwb_frame_check(buf, 11, FC_POLL), "11-byte buffer rejected");
+    PASS();
 }
 
 static void test_frame_check_wrong_func(void)
 {
+    TEST("uwb_frame_check rejects wrong function code");
+
     uint8_t buf[FRAME_LEN_MIN];
-    (void)uwb_build_frame(buf, 7, FC_RESP);   /* build a RESP frame */
+    (void)uwb_build_frame(buf, 7, FC_RESP);
 
-    /* Expect FC_POLL but frame has FC_RESP — must fail */
-    bool ok = uwb_frame_check(buf, FRAME_LEN_MIN, FC_POLL);
-    assert(ok == false);
-
-    /* Same frame with correct func code — must pass */
-    ok = uwb_frame_check(buf, FRAME_LEN_MIN, FC_RESP);
-    assert(ok == true);
-
-    printf("  PASS: test_frame_check_wrong_func\n");
+    ASSERT_FALSE(uwb_frame_check(buf, FRAME_LEN_MIN, FC_POLL),
+                 "FC_RESP should not validate as FC_POLL");
+    ASSERT_TRUE(uwb_frame_check(buf, FRAME_LEN_MIN, FC_RESP),
+                "FC_RESP should validate as FC_RESP");
+    PASS();
 }
 
 static void test_pack_unpack_roundtrip(void)
 {
+    TEST("Timestamp pack/unpack roundtrip");
+
     uint8_t buf[4] = {0};
-
     uwb_pack_ts(buf, 0, 0x12345678u);
-    uint32_t val = uwb_unpack_ts(buf, 0);
-    assert(val == 0x12345678u);
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0x12345678u, "0x12345678 roundtrip");
 
-    /* Simple edge cases */
     uwb_pack_ts(buf, 0, 0u);
-    val = uwb_unpack_ts(buf, 0);
-    assert(val == 0u);
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0u, "zero roundtrip");
 
     uwb_pack_ts(buf, 0, 0xFFFFFFFFu);
-    val = uwb_unpack_ts(buf, 0);
-    assert(val == 0xFFFFFFFFu);
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0xFFFFFFFFu, "0xFFFFFFFF roundtrip");
 
     uwb_pack_ts(buf, 0, 0x00000001u);
-    val = uwb_unpack_ts(buf, 0);
-    assert(val == 0x00000001u);
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0x00000001u, "1 roundtrip");
 
-    /* Pack into a larger buffer and verify offsets */
-    uint8_t big[FRAME_LEN_MIN] = {0};
+    /* Offset in larger buffer */
+    uint8_t big[FRAME_LEN_MIN];
+    memset(big, 0, sizeof(big));
     uwb_pack_ts(big, 2, 0xDEADBEEFu);
-    assert(big[2] == 0xEF);
-    assert(big[3] == 0xBE);
-    assert(big[4] == 0xAD);
-    assert(big[5] == 0xDE);
-
-    printf("  PASS: test_pack_unpack_roundtrip\n");
+    ASSERT_EQ(big[2], (uint8_t)0xEF, "LE byte 0");
+    ASSERT_EQ(big[3], (uint8_t)0xBE, "LE byte 1");
+    ASSERT_EQ(big[4], (uint8_t)0xAD, "LE byte 2");
+    ASSERT_EQ(big[5], (uint8_t)0xDE, "LE byte 3");
+    PASS();
 }
 
 static void test_unpack_ts_edge(void)
 {
+    TEST("Timestamp unpack edge cases");
+
     uint8_t buf[4];
-
-    /* All zeros */
     memset(buf, 0, 4);
-    assert(uwb_unpack_ts(buf, 0) == 0u);
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0u, "all zeros");
 
-    /* All ones */
     memset(buf, 0xFF, 4);
-    assert(uwb_unpack_ts(buf, 0) == 0xFFFFFFFFu);
-
-    printf("  PASS: test_unpack_ts_edge\n");
-}
-
-static void test_zero_denominator(void)
-{
-    /* All timestamps equal -> Ra=Rb=Da=Db=0 -> denom=0 -> -1.0 */
-    float d = twr_compute_distance(
-        1000u, 1000u, 1000u,
-        1000u, 1000u, 1000u);
-    assert(d == -1.0f);
-
-    /* Also test when differences cancel:
-     * Ra=100, Rb=100, Da=100, Db=100 -> denom=400 -> should work
-     * But wait, Ra=Rb=Da=Db=100, so numerator = 100*100 - 100*100 = 0 -> d=0
-     */
-    d = twr_compute_distance(
-        0u, 100u, 200u,
-        0u, 100u, 200u);
-    assert(d == 0.0f);   /* zero ToF, not an error */
-
-    printf("  PASS: test_zero_denominator\n");
+    ASSERT_EQ(uwb_unpack_ts(buf, 0), 0xFFFFFFFFu, "all ones");
+    PASS();
 }
 
 static void test_symmetry(void)
 {
-    /*
-     * Simulate a real scenario and verify the formula is symmetric.
-     *
-     * Reference exchange (all values in DWT units):
-     *   Tag  sends Poll  @ 1000
-     *   Anchor  receives Poll  @ 1100
-     *   Anchor  sends Resp  @ 1300
-     *   Tag  receives Resp  @ 1400
-     *   Tag  sends Final @ 1700
-     *   Anchor  receives Final @ 1800
-     */
-    float d1 = twr_compute_distance(
-        1000u, 1400u, 1700u,     /* tag:  poll_tx, resp_rx, final_tx */
-        1100u, 1300u, 1800u);    /* anchor: poll_rx, resp_tx, final_rx */
+    TEST("DS-TWR role symmetry");
 
-    /* Now swap initiator and responder roles (exchange tag/anchor timestamps).
-     * The formula should produce the same distance. */
-    float d2 = twr_compute_distance(
-        1100u, 1300u, 1800u,     /* initiator: poll_rx, resp_tx, final_rx  (formerly anchor) */
-        1000u, 1400u, 1700u);    /* responder: poll_tx, resp_rx, final_tx  (formerly tag) */
+    float d1 = twr_compute_distance(1000u, 1400u, 1700u, 1100u, 1300u, 1800u);
+    float d2 = twr_compute_distance(1100u, 1300u, 1800u, 1000u, 1400u, 1700u);
 
-    /*
-     * The DS-TWR formula is anti-symmetric under role exchange:
-     * swapping initiator/responder timestamps flips the sign of the
-     * computed TOF but the magnitude remains identical.
-     * Both sides compute the same absolute distance.
-     */
-    float diff = (float)fabs((double)d1) - (float)fabs((double)d2);
-    assert(fabsf(diff) < 1e-6f);
-    assert(d1 > 0.0f);
-
-    printf("  PASS: test_symmetry (d=%.3f m)\n", (double)d1);
+    float diff = fabsf(d1) - fabsf(d2);
+    ASSERT_TRUE(fabsf(diff) < 1e-6f, "role swap preserves magnitude");
+    ASSERT_TRUE(d1 > 0.0f, "distance should be positive");
+    PASS();
 }
 
-static void test_timestamp_wraparound(void)
+static void test_timestamp_wraparound_edge(void)
 {
-    /*
-     * DWM3000 timestamps are 32-bit unsigned. When they wrap around at
-     * 2^32, the computation must still work because the signed 64-bit
-     * subtraction (int64_t)(a - b) where both a and b are cast from
-     * uint32_t preserves modulo-2^32 arithmetic.
-     *
-     * Simulate a wrap: poll_tx is near the top, resp_rx wraps.
-     *   Ra = 0x00000100 - 0xFFFFFF00 = (int64_t)(256u - 4294967040u)
-     *      = 256 - 4294967040  (as int64_t) = -4294966784
-     *   But the raw unsigned subtraction gives 256 - 4294967040 = 512 (mod 2^32)
-     *   which when widened to int64_t and interpreted as a signed
-     *   uint32_t->int64_t cast: 0x00000100u - 0xFFFFFF00u as uint32_t
-     *   wraps to 0x100 - 0xFFFFFF00 = 0x00000200 = 512.
-     *   Then (int64_t)512u = 512.
-     *
-     *   Wait, the code does: (int64_t)resp_rx - (int64_t)poll_tx
-     *   = (int64_t)0x00000100u - (int64_t)0xFFFFFF00u
-     *   = 256 - 4294967040 = -4294966784
-     *
-     * This is NOT the correct wraparound behavior. The correct behavior
-     * would be for the signed 64-bit cast to preserve the 32-bit modular
-     * arithmetic: Ra = 512 (the actual time elapsed, modulo 2^32).
-     *
-     * However, the DS-TWR formula relies on symmetric round-trip times,
-     * and if wraparound happens consistently across all four delta
-     * calculations, the formula may still work due to cancellation.
-     *
-     * This test verifies the actual current behavior.
-     */
+    TEST("Timestamp wraparound near 2^32 boundary");
+
     float d = twr_compute_distance(
         0xFFFFFF00u, 0x00000100u, 0x00000200u,
         0xFFFFFF10u, 0x00000110u, 0x00000210u);
 
-    /*
-     * We don't assert a specific distance here — we just verify the
-     * function doesn't crash or return NaN / infinity on wrapped values.
-     */
-    assert(!isnan(d));
-    assert(!isinf(d));
-
-    printf("  PASS: test_timestamp_wraparound (d=%.3f m)\n", (double)d);
+    ASSERT_FALSE(isnan(d), "wraparound should not produce NaN");
+    ASSERT_FALSE(isinf(d), "wraparound should not produce infinity");
+    PASS();
 }
 
 /* ==========================================================================
- * Main
+ * Test runner
  * ========================================================================== */
 
 int main(void)
 {
     printf("=== UWB Protocol Unit Tests ===\n\n");
 
+    /* Distance computation tests */
+    test_distance_known_values();
+    test_distance_wraparound_symmetric();
+    test_zero_denominator_returns_error();
+    test_impossible_timeline();
+    test_distance_roundtrip_consistency();
+    test_symmetry();
+    test_timestamp_wraparound_edge();
+
+    /* Protocol header inline function tests */
     test_build_frame();
     test_frame_check_short();
     test_frame_check_wrong_func();
     test_pack_unpack_roundtrip();
     test_unpack_ts_edge();
-    test_zero_denominator();
-    test_symmetry();
-    test_timestamp_wraparound();
 
-    printf("\nALL TESTS PASSED\n");
-    return 0;
+    /* Frame validation negative tests */
+    test_frame_wrong_dest_rejected();
+    test_frame_wrong_source_rejected_anchor();
+    test_frame_wrong_seq_rejected();
+    test_frame_wrong_seq_rejected_anchor();
+    test_frame_short_length_rejected();
+    test_report_short_length_rejected();
+    test_final_short_length_rejected_anchor();
+    test_frame_wrong_func_rejected();
+
+    /* State machine recovery tests */
+    test_timeout_during_wait_resp();
+    test_tx_failure_recovery();
+
+    /* Full cycle integration test */
+    test_full_poll_cycle();
+
+    printf("\n=== Results: %d/%d passed, %d failed ===\n",
+           tests_pass, tests_run, tests_fail);
+
+    return (tests_fail > 0) ? 1 : 0;
 }

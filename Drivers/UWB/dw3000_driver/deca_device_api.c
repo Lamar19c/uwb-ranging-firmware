@@ -1,15 +1,15 @@
 /**
  * @file    deca_device_api.c
- * @brief   Stub implementations for Qorvo DW3000 Device API.
+ * @brief   Qorvo DW3000 Device API — stub or real implementations.
  *
- * These are minimal stubs that return success / expected values so the
- * firmware compiles and links without the real Qorvo driver.
- *
- * Replace this file with the real Qorvo driver when integrating the
- * `decawave-uwb-dw3000-c` SDK.
+ * When UWB_STUB_MODE is defined, minimal stubs are compiled that return
+ * success / expected values.  Otherwise the file emits a compile-time
+ * error to remind you to integrate the real Qorvo driver.
  */
 
 #include "deca_device_api.h"
+
+#ifdef UWB_STUB_MODE
 
 /* ==========================================================================
  * Initialisation
@@ -18,15 +18,12 @@
 int dwt_initialise(int config)
 {
     (void)config;
-    /* Real driver: reset DWM3000, load LDE microcode, init OTP, calibrate.
-     * Stub: always returns success. */
     return 0;  /* DWT_SUCCESS */
 }
 
 int dwt_configure(dwt_config_t *config)
 {
     (void)config;
-    /* Real driver: write channel/PRF/preamble/data-rate registers. */
     return 0;  /* DWT_SUCCESS */
 }
 
@@ -36,9 +33,6 @@ int dwt_configure(dwt_config_t *config)
 
 uint32 dwt_readdevid(void)
 {
-    /* Real driver: read SPI register 0x00 (DEV_ID), return the 32-bit value.
-     * For DWM3000 the expected value is 0xDECA3000.
-     * Stub: return the expected value so init checks pass. */
     return DWT_DEVICE_ID;
 }
 
@@ -225,3 +219,9 @@ uint32 dwt_read32bitoffsetreg(int regFileID, int regOffset)
     (void)regOffset;
     return 0u;
 }
+
+#else
+
+#error "Real Qorvo DW3000 driver required. Define UWB_STUB_MODE=1 for stub."
+
+#endif

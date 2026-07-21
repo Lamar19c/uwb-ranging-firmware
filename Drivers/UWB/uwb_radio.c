@@ -8,11 +8,9 @@
  *   - IRQ   (PB0)   — EXT0, falling-edge
  *   - WAKEUP(PB10)  — active-high wakeup pulse
  *
- * This implementation performs a raw-SPI DEV_ID check during init so the
- * radio can be verified even before the full Qorvo driver is integrated.
- * Once the real Qorvo driver is in place, the DEV_ID check should migrate
- * to dwt_initialise() and this file will pivot to use dwt_*() calls
- * exclusively.
+ * Two build modes, selected by UWB_STUB_MODE:
+ *   - UWB_STUB_MODE defined: raw-SPI DEV_ID check only; no RF transmit.
+ *   - UWB_STUB_MODE not defined: full Qorvo driver initialisation.
  */
 
 #include "uwb_radio.h"
@@ -22,6 +20,8 @@
 #include "main.h"
 
 #include "stm32f1xx_hal.h"
+
+#include <stdio.h>
 
 /* ==========================================================================
  * Module state
@@ -38,51 +38,94 @@ static bool radio_initialized = false;
  * ========================================================================== */
 
 /**
- * @brief  Minimal hardware reset + slow-SPI DEV_ID read to confirm the
- *         DWM3000 is present and responding.
+ * @brief  Hardware reset, DEV_ID verification, and (in real mode) full
+ *         Qorvo driver initialisation.
  */
 bool uwb_radio_init(void)
 {
     /* ---- 1. Hardware reset ---- */
-    dw3000_spi_slow_rate();          /* 2.25 MHz — safe post-reset rate */
-    reset_DWIC();                    /* RSTN low 10 ms, wait 15 ms       */
-
-    /* ---- 2. Wakeup pulse (device may be in DEEPSLEEP) ---- */
+    dw3000_spi_slow_rate();
+    reset_DWIC();
     wakeup_device_with_io();
 
-    /* ---- 3. DEV_ID check via raw SPI ---- */
+    /* ---- 2. DEV_ID check via raw SPI ---- */
     uint32_t dev_id = uwb_radio_read_dev_id();
 
     if (dev_id != DWT_DEVICE_ID) {
-        /*
-         * Real DWM3000 returns 0xDECA3000. A mismatch means:
-         *   - No DWM3000 connected / SPI wiring fault
-         *   - Device still in reset
-         *   - Wrong SPI mode (should be mode 0, CPOL=0 CPHA=0)
-         */
         radio_initialized = false;
         return false;
     }
 
+#ifdef UWB_STUB_MODE
     /*
-     * ---- 4. Qorvo driver init (deferred until real driver is integrated) ----
-     *
-     * When the real Qorvo driver is available, replace the DEV_ID check
-     * above with the full init sequence:
-     *
-     *   int ret = dwt_initialise(DWT_LOADUCODE);
-     *   if (ret != 0) { ... }
-     *
-     *   dwt_setdblrxbuffmode(true);
-     *   dwt_setpreambledetecttimeout(0);
-     *   dwt_enableframefilter(DWT_FF_DATA_EN | DWT_FF_ACK_EN);
-     *   dwt_setpanid(0xDECA);
-     *
-     * For now the stub dwt_initialise() always returns success.
+     * Stub mode: DEV_ID matched but we do NOT initialise the real Qorvo
+     * driver.  All dwt_*() calls below will be no-op stubs that return
+     * success without touching hardware.
      */
+    printf("RADIO DRIVER: STUB / NO RF\r\n");
+    radio_initialized = true;
+    return true;
+
+#else
+    /*
+     * Real mode: full Qorvo driver initialisation.
+     * Every HAL/Qorvo call is checked — on failure we print what failed
+     * and return false.
+     */
+
+    /* 4a. Load Qorvo driver (with firmware / microcode) */
+    {
+        int ret = dwt_initialise(DWT_LOADUCODE);
+        if (ret != DWT_SUCCESS) {
+            printf("dwt_initialise failed: %d\r\n", ret);
+            radio_initialized = false;
+            return false;
+        }
+    }
+
+    /* 4b. Configure channel / PRF / preamble / data rate */
+    {
+        dwt_config_t config = (uwb_channel == 9) ? DWT_CH9_PRF64
+                                                  : DWT_CH5_PRF64;
+        if (dwt_configure(&config) != DWT_SUCCESS) {
+            printf("dwt_configure failed\r\n");
+            radio_initialized = false;
+            return false;
+        }
+    }
+
+    /* 4c. Set antenna delays (calibration values) */
+    dwt_settxantennadelay(TX_ANT_DLY_DEFAULT);
+    dwt_setrxantennadelay(RX_ANT_DLY_DEFAULT);
+
+    /* 4d. PAN ID, short address, frame filtering */
+    dwt_setpanid(0xDECA);
+    dwt_setaddress16(TAG_SHORT_ADDR);
+    dwt_enableframefilter(DWT_FF_DATA_EN);
+
+    /* 4e. RX timeout */
+    dwt_setrxtimeout(RX_TIMEOUT_UUS);
+
+    /* 4f. DWM3000 interrupt mask:
+     *   RXFCG = RX good frame, TFRS = TX done,
+     *   ALL_RX_ERR = PHY header + frame check errors,
+     *   ALL_RX_TO  = frame wait + preamble detect timeout */
+    dwt_setinterrupt(SYS_STATUS_RXFCG_BIT_MASK
+                     | SYS_STATUS_TXFRS_BIT_MASK
+                     | SYS_STATUS_ALL_RX_ERR
+                     | SYS_STATUS_ALL_RX_TO, 1);
+
+    /* 4g. NVIC (belt-and-suspenders — already done in MX_GPIO_Init) */
+    uwb_radio_enable_interrupts();
+
+    /* 4h. Switch to full-speed SPI */
+    dw3000_spi_fast_rate();
+
+    printf("DWM3000: Ready (CH%d)\r\n", uwb_channel);
 
     radio_initialized = true;
     return true;
+#endif
 }
 
 /* ==========================================================================
@@ -92,16 +135,9 @@ bool uwb_radio_init(void)
 uint32_t uwb_radio_read_dev_id(void)
 {
     uint8_t rx[4] = {0};
+    uint8_t hdr    = 0x40;  /* Register 0x00 + read bit (bit 7 = 1) */
 
-    /*
-     * DWM3000 DEV_ID is at register address 0x00.
-     * Bit 7 set = read transaction.
-     * The dw3000_spi_read() function ORs 0x40 internally for the 1-byte
-     * address case, so we pass the raw register address (0x00).
-     *
-     * The DWM3000 returns the 32-bit value in little-endian byte order.
-     */
-    dw3000_spi_read(0x00, rx, 4);
+    dw3000_spi_read(&hdr, 1, rx, 4);
 
     return ((uint32_t)rx[3] << 24)
          | ((uint32_t)rx[2] << 16)
@@ -122,18 +158,11 @@ void uwb_radio_configure_channel(uint8_t channel)
     } else if (channel == 9) {
         config = DWT_CH9_PRF64;
     } else {
-        /* Unsupported channel — default to channel 5. */
         channel = 5;
         config = DWT_CH5_PRF64;
     }
 
-    /*
-     * When the real Qorvo driver is present, dwt_configure() writes the
-     * full register set for channel / PRF / preamble / data rate.
-     * The stub does nothing but returns success.
-     */
     dwt_configure(&config);
-
     uwb_channel = channel;
 }
 
@@ -153,17 +182,6 @@ void uwb_radio_set_antenna_delay(uint16_t tx_dly, uint16_t rx_dly)
 
 void uwb_radio_enable_interrupts(void)
 {
-    /*
-     * Configure PB0 as EXTI0 input (falling edge).
-     *
-     * The DWM3000 IRQ pin is active-high on the IC side but our board
-     * may invert it. The exact edge is configured in the HAL MX init;
-     * here we enable the NVIC and ensure the EXTI line is unmasked.
-     *
-     * In a typical CubeMX-generated project this is done in
-     * HAL_MspInit() / MX_GPIO_Init(). We call HAL_NVIC_EnableIRQ()
-     * as a safe belt-and-suspenders measure.
-     */
     HAL_NVIC_SetPriority(EXTI0_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(EXTI0_IRQn);
 }
@@ -178,16 +196,8 @@ void uwb_radio_process_irq(void)
         return;
     }
 
-    /*
-     * Read the DWM3000 system event status register.
-     * Each bit that is set indicates a pending event.
-     */
     uint32_t status = dwt_read32bitreg(SYS_STATUS_ID);
 
-    /*
-     * RX good frame (CRC-OK, frame filter passed).
-     * Read the frame data and dispatch to the role-specific TWR handler.
-     */
     if (status & SYS_STATUS_RXFCG_BIT_MASK) {
         uint8_t  rx_buf[128];
         uint16_t rx_len = dwt_read32bitreg(RX_FINFO_ID) & RX_FINFO_RXFLEN_MASK;
@@ -205,11 +215,6 @@ void uwb_radio_process_irq(void)
 #endif
     }
 
-    /*
-     * TX frame sent.
-     * Notify the TWR state machine so it can save the TX timestamp
-     * and advance to the next exchange step.
-     */
     if (status & SYS_STATUS_TXFRS_BIT_MASK) {
 #ifdef TAG_MODE
         tag_twr_tx_done_handler();
@@ -218,11 +223,6 @@ void uwb_radio_process_irq(void)
 #endif
     }
 
-    /*
-     * RX error or RX timeout — the receiver stopped unexpectedly.
-     * Force TRX off and re-enable RX so the device is ready for the
-     * next event / frame.
-     */
     if (status & (SYS_STATUS_ALL_RX_ERR | SYS_STATUS_ALL_RX_TO)) {
 #ifdef TAG_MODE
         tag_twr_error_handler();
@@ -232,9 +232,5 @@ void uwb_radio_process_irq(void)
         dwt_rxenable(DWT_START_RX_IMMEDIATE);
     }
 
-    /*
-     * Clear all handled status bits by writing the status register
-     * with the value we just read (write-1-to-clear semantics).
-     */
     dwt_write32bitreg(SYS_STATUS_ID, status);
 }
