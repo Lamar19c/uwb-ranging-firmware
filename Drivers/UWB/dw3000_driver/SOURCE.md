@@ -21,5 +21,7 @@
 - Platform layer: deca_port.c provides SPI, sleep, reset, wakeup, mutex
 
 ## License
-- ISC: LICENSE-ISC.txt (Qorvo driver core)
-- QORVO-2: LICENSES/LicenseRef-QORVO-2.txt (additional Qorvo terms)
+- ISC: LICENSE-ISC.txt — applies to material from the br101 distribution where
+  explicitly identified; copyright Bruno Randolf.
+- QORVO-2: LICENSES/LicenseRef-QORVO-2.txt — applies to the imported Qorvo
+  DW3000 driver source files.

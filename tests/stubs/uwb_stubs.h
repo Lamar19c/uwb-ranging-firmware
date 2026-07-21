@@ -61,6 +61,12 @@ extern uint16_t stub_panid;
 /* ---- dwt_setaddress16 recorded parameter ---- */
 extern uint16_t stub_address16;
 
+/* ---- dwt_writetxfctrl recorded parameters ---- */
+extern uint16_t stub_tx_fctrl_len;
+extern uint16_t stub_tx_fctrl_offset;
+extern uint8_t  stub_tx_fctrl_ranging;
+extern int      stub_tx_fctrl_call_count;
+
 /* ---- dwt_writetxdata recorded parameters ---- */
 extern uint16_t stub_tx_data_len;
 extern uint16_t stub_tx_data_offset;
@@ -68,6 +74,9 @@ extern int      stub_tx_data_call_count;
 
 /* ---- dwt_forcetrxoff call counter ---- */
 extern int      stub_forcetrxoff_count;
+
+/* ---- dwt_setcallbacks recorded parameter ---- */
+extern const dwt_callbacks_s *stub_callbacks_ptr;
 
 /* ---- LED call counters ---- */
 extern int      stub_led_flash_count;

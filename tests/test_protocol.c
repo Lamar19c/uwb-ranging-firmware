@@ -603,33 +603,33 @@ static void test_timestamp_wraparound_edge(void)
 
 static void test_tag_init_configures_framefilter(void)
 {
-    TEST("tag_twr_init calls dwt_configureframefilter with DWT_FF_DATA_EN");
+    TEST("tag_twr_init calls dwt_configureframefilter with DWT_FF_ENABLE_802_15_4");
 
     stub_reset_all();
     tag_twr_init(TAG_SHORT_ADDR);
 
     ASSERT_EQ(stub_ff_call_count, 1,
               "dwt_configureframefilter should be called once");
-    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_DATA_EN,
-              "framefilter enable should be DWT_FF_DATA_EN");
-    ASSERT_EQ(stub_ff_mode, (uint16_t)0,
-              "framefilter mode should be 0");
+    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_ENABLE_802_15_4,
+              "framefilter enabletype should be DWT_FF_ENABLE_802_15_4");
+    ASSERT_EQ(stub_ff_mode, (uint16_t)DWT_FF_DATA_EN,
+              "framefilter filtermode should be DWT_FF_DATA_EN");
     PASS();
 }
 
 static void test_anchor_init_configures_framefilter(void)
 {
-    TEST("anchor_twr_init calls dwt_configureframefilter with DWT_FF_DATA_EN");
+    TEST("anchor_twr_init calls dwt_configureframefilter with DWT_FF_ENABLE_802_15_4");
 
     stub_reset_all();
     anchor_twr_init(3);
 
     ASSERT_EQ(stub_ff_call_count, 1,
               "dwt_configureframefilter should be called once");
-    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_DATA_EN,
-              "framefilter enable should be DWT_FF_DATA_EN");
-    ASSERT_EQ(stub_ff_mode, (uint16_t)0,
-              "framefilter mode should be 0");
+    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_ENABLE_802_15_4,
+              "framefilter enabletype should be DWT_FF_ENABLE_802_15_4");
+    ASSERT_EQ(stub_ff_mode, (uint16_t)DWT_FF_DATA_EN,
+              "framefilter filtermode should be DWT_FF_DATA_EN");
     /* Anchor 3 -> address 0x0004 */
     ASSERT_EQ(stub_address16, (uint16_t)ANCHOR_ADDR(3),
               "address should be set to anchor 3 address");
@@ -682,41 +682,6 @@ static void test_frame_null_pointer_rejected(void)
     PASS();
 }
 
-static void test_frame_128plus_bytes_rejected(void)
-{
-    TEST("Frame of 128+ bytes still processed (no crash)");
-
-    uint8_t buf[200];
-    memset(buf, 0, sizeof(buf));
-    buf[0] = 0x41;
-    buf[1] = 0x88;
-    buf[3] = 0xCA;  /* PAN ID low */
-    buf[4] = 0xDE;  /* PAN ID high */
-    buf[9] = FC_RESP;
-
-    /* Set source address to anchor 1 so it passes addr check */
-    buf[7] = (uint8_t)(ANCHOR_ADDR(1) & 0xFF);
-    buf[8] = (uint8_t)((ANCHOR_ADDR(1) >> 8) & 0xFF);
-
-    stub_reset_all();
-    tag_twr_init(TAG_SHORT_ADDR);
-    tag_twr_process();
-    tag_twr_tx_done_handler();  /* -> WAIT_RESP, expects seq 0 */
-
-    /* 128-byte frame: seq 0 from memset, src=anchor1. validate_frame()
-     * only checks >= FRAME_LEN_MIN for RESP, longer frames pass. */
-    bool accepted = tag_twr_rx_handler(buf, 128);
-    ASSERT_TRUE(accepted, "128-byte valid RESP frame should be accepted");
-
-    /* 200-byte frame: same validation should pass */
-    stub_reset_all();
-    tag_twr_init(TAG_SHORT_ADDR);
-    tag_twr_process();
-    tag_twr_tx_done_handler();
-    accepted = tag_twr_rx_handler(buf, 200);
-    ASSERT_TRUE(accepted, "200-byte valid RESP frame should be accepted");
-    PASS();
-}
 
 /* ==========================================================================
  * New tests — RX timeout callback routing
@@ -817,6 +782,232 @@ static void test_anchor_error_handler_resets_to_rx_wait(void)
 }
 
 /* ==========================================================================
+ * New tests — FCS in TX frame control
+ * ========================================================================== */
+
+static void test_poll_tx_includes_fcs(void)
+{
+    TEST("Poll TX includes FCS in frame length and ranging bit");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
+              "Poll txFrameLength should be FRAME_LEN_MIN + FCS_LEN (14)");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "Poll ranging bit should be 1");
+    PASS();
+}
+
+static void test_resp_tx_includes_fcs(void)
+{
+    TEST("Response TX includes FCS in frame length and ranging bit");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+
+    anchor_twr_process();  /* -> ANC_SEND_RESP sends Response */
+
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_MIN + FCS_LEN),
+              "Response txFrameLength should be FRAME_LEN_MIN + FCS_LEN (14)");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "Response ranging bit should be 1");
+    PASS();
+}
+
+static void test_final_tx_includes_fcs(void)
+{
+    TEST("Final TX includes FCS in frame length");
+
+    uint8_t resp_buf[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    (void)build_test_frame(resp_buf, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+    (void)tag_twr_rx_handler(resp_buf, FRAME_LEN_MIN);  /* -> SEND_FINAL */
+
+    tag_twr_process();  /* SEND_FINAL entry */
+
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
+              "Final txFrameLength should be FRAME_LEN_FULL + FCS_LEN (24)");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "Final ranging bit should be 1");
+    PASS();
+}
+
+static void test_report_tx_includes_fcs(void)
+{
+    TEST("Report TX includes FCS in frame length");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    uint8_t final_buf[FRAME_LEN_FULL];
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+
+    anchor_twr_process();  /* -> ANC_SEND_RESP */
+    anchor_twr_tx_done_handler();  /* -> ANC_RX_WAIT */
+
+    memset(final_buf, 0, sizeof(final_buf));
+    (void)build_test_frame(final_buf, 0, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(final_buf, FRAME_LEN_FULL);
+
+    anchor_twr_process();  /* -> ANC_SEND_REPORT */
+
+    ASSERT_EQ(stub_tx_fctrl_len, (uint16_t)(FRAME_LEN_FULL + FCS_LEN),
+              "Report txFrameLength should be FRAME_LEN_FULL + FCS_LEN (24)");
+    ASSERT_EQ(stub_tx_fctrl_ranging, (uint8_t)1,
+              "Report ranging bit should be 1");
+    PASS();
+}
+
+static void test_txdata_does_not_include_fcs(void)
+{
+    TEST("dwt_writetxdata received payload length without FCS");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+
+    ASSERT_EQ(stub_tx_data_len, (uint16_t)FRAME_LEN_MIN,
+              "txDataLength should be FRAME_LEN_MIN (12), not +FCS_LEN");
+    PASS();
+}
+
+/* ==========================================================================
+ * New tests — frame filter configuration
+ * ========================================================================== */
+
+static void test_framefilter_first_param_is_enable(void)
+{
+    TEST("dwt_configureframefilter first parameter is DWT_FF_ENABLE_802_15_4");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+
+    ASSERT_EQ(stub_ff_enable, (uint16_t)DWT_FF_ENABLE_802_15_4,
+              "first arg to dwt_configureframefilter should be DWT_FF_ENABLE_802_15_4");
+    PASS();
+}
+
+static void test_framefilter_second_param_is_data_en(void)
+{
+    TEST("dwt_configureframefilter second parameter includes DWT_FF_DATA_EN");
+
+    stub_reset_all();
+    anchor_twr_init(1);
+
+    ASSERT_EQ(stub_ff_mode, (uint16_t)DWT_FF_DATA_EN,
+              "second arg to dwt_configureframefilter should be DWT_FF_DATA_EN");
+    PASS();
+}
+
+/* ==========================================================================
+ * New tests — oversized frame and edge-case rejection
+ * ========================================================================== */
+
+static void test_oversized_rx_frame_dropped(void)
+{
+    TEST("Frame larger than 128 bytes is rejected");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    (void)build_test_frame(buf, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    bool accepted = tag_twr_rx_handler(buf, 129);
+    ASSERT_FALSE(accepted, "129-byte frame should be rejected");
+    PASS();
+}
+
+static void test_fcs_only_frame_dropped(void)
+{
+    TEST("Frame shorter than FCS_LEN is rejected");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    (void)build_test_frame(buf, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    bool accepted = tag_twr_rx_handler(buf, 1);
+    ASSERT_FALSE(accepted, "1-byte frame (shorter than FCS_LEN) should be rejected");
+    PASS();
+}
+
+static void test_poll_payload_exact_length(void)
+{
+    TEST("Anchor POLL handler rejects payload not exactly 12 bytes");
+
+    uint8_t buf[FRAME_LEN_MIN];
+    (void)build_test_frame(buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+
+    stub_reset_all();
+    anchor_twr_init(1);
+    anchor_twr_process();  /* -> ANC_RX_WAIT */
+
+    /* 13-byte Poll should be rejected (need exact 12) */
+    bool accepted = anchor_twr_rx_handler(buf, 13);
+    ASSERT_FALSE(accepted, "13-byte Poll should be rejected (need exact 12)");
+
+    /* 12-byte Poll should be accepted */
+    accepted = anchor_twr_rx_handler(buf, FRAME_LEN_MIN);
+    ASSERT_TRUE(accepted, "12-byte Poll should be accepted");
+    PASS();
+}
+
+static void test_report_payload_exact_length(void)
+{
+    TEST("Tag REPORT handler rejects payload not exactly 22 bytes");
+
+    uint8_t report[FRAME_LEN_FULL];
+    memset(report, 0, sizeof(report));
+    (void)build_test_frame(report, 0, FC_REPORT, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+
+    /* Setup: complete Poll + Resp, enter WAIT_REPORT */
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();  /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+
+    {
+        uint8_t resp[FRAME_LEN_MIN];
+        (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+        (void)tag_twr_rx_handler(resp, FRAME_LEN_MIN);  /* -> SEND_FINAL */
+    }
+    tag_twr_process();  /* -> SEND_FINAL entry */
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+
+    /* 23-byte Report should be rejected */
+    bool accepted = tag_twr_rx_handler(report, 23);
+    ASSERT_FALSE(accepted, "23-byte Report should be rejected (need exact 22)");
+
+    /* 22-byte Report should be accepted */
+    accepted = tag_twr_rx_handler(report, FRAME_LEN_FULL);
+    ASSERT_TRUE(accepted, "22-byte Report should be accepted");
+    PASS();
+}
+
+/* ==========================================================================
  * Test runner
  * ========================================================================== */
 
@@ -865,7 +1056,23 @@ int main(void)
 
     /* Frame length boundary tests */
     test_frame_null_pointer_rejected();
-    test_frame_128plus_bytes_rejected();
+
+    /* FCS in TX frame control tests */
+    test_poll_tx_includes_fcs();
+    test_resp_tx_includes_fcs();
+    test_final_tx_includes_fcs();
+    test_report_tx_includes_fcs();
+    test_txdata_does_not_include_fcs();
+
+    /* Frame filter configuration tests */
+    test_framefilter_first_param_is_enable();
+    test_framefilter_second_param_is_data_en();
+
+    /* Oversized frame and edge-case rejection tests */
+    test_oversized_rx_frame_dropped();
+    test_fcs_only_frame_dropped();
+    test_poll_payload_exact_length();
+    test_report_payload_exact_length();
 
     /* RX timeout callback routing */
     test_rx_timeout_triggers_forcetrxoff();

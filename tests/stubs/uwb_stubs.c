@@ -32,11 +32,18 @@ int      stub_rx_ts_call_count = 0;
 uint16_t stub_panid           = 0;
 uint16_t stub_address16       = 0;
 
+uint16_t stub_tx_fctrl_len    = 0;
+uint16_t stub_tx_fctrl_offset = 0;
+uint8_t  stub_tx_fctrl_ranging = 0;
+int      stub_tx_fctrl_call_count = 0;
+
 uint16_t stub_tx_data_len     = 0;
 uint16_t stub_tx_data_offset  = 0;
 int      stub_tx_data_call_count = 0;
 
 int      stub_forcetrxoff_count = 0;
+
+const dwt_callbacks_s *stub_callbacks_ptr = NULL;
 
 int      stub_led_flash_count    = 0;
 int      stub_led_on_count       = 0;
@@ -68,11 +75,18 @@ void stub_reset_all(void)
     stub_panid              = 0;
     stub_address16          = 0;
 
+    stub_tx_fctrl_len        = 0;
+    stub_tx_fctrl_offset     = 0;
+    stub_tx_fctrl_ranging    = 0;
+    stub_tx_fctrl_call_count = 0;
+
     stub_tx_data_len        = 0;
     stub_tx_data_offset     = 0;
     stub_tx_data_call_count = 0;
 
     stub_forcetrxoff_count  = 0;
+
+    stub_callbacks_ptr      = NULL;
 
     stub_led_flash_count     = 0;
     stub_led_on_count        = 0;
@@ -130,9 +144,10 @@ int32_t dwt_writetxdata(uint16_t txDataLength, uint8_t *txDataBytes,
 void dwt_writetxfctrl(uint16_t txFrameLength, uint16_t txBufferOffset,
                       uint8_t ranging)
 {
-    (void)txFrameLength;
-    (void)txBufferOffset;
-    (void)ranging;
+    stub_tx_fctrl_len    = txFrameLength;
+    stub_tx_fctrl_offset = txBufferOffset;
+    stub_tx_fctrl_ranging = ranging;
+    stub_tx_fctrl_call_count++;
 }
 
 int32_t dwt_starttx(uint8_t mode)
@@ -174,6 +189,11 @@ uint32_t dwt_readrxtimestamplo32(dwt_ip_sts_segment_e segment)
     stub_rx_segment = (uint16_t)segment;
     stub_rx_ts_call_count++;
     return stub_rx_timestamp;
+}
+
+void dwt_setcallbacks(dwt_callbacks_s *callbacks)
+{
+    stub_callbacks_ptr = callbacks;
 }
 
 /* ==========================================================================
