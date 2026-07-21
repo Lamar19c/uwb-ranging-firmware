@@ -1412,6 +1412,67 @@ static void test_wrong_sequence_report_rejected(void)
     PASS();
 }
 
+static void test_non_default_tag_address(void)
+{
+    TEST("Non-default TAG address (0x002A) propagates to all frames");
+
+    uint8_t poll_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t resp_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t final_snap[STUB_TX_BUFFER_CAPACITY];
+    uint8_t report_snap[STUB_TX_BUFFER_CAPACITY];
+    uint16_t plen, rlen, flen, rplen;
+    uint16_t custom_tag = 0x002A;
+
+    stub_reset_all();
+    tag_twr_init(custom_tag);
+    anchor_twr_init(1);
+    anchor_twr_process();
+
+    /* POLL from custom tag */
+    tag_twr_process();
+    save_tx_snapshot(poll_snap, sizeof(poll_snap), &plen);
+
+    /* Tag TX-done -> WAIT_RESP, then process to enter WAIT_RESP */
+    tag_twr_tx_done_handler();
+    tag_twr_process();
+
+    /* Feed POLL to anchor */
+    ASSERT_TRUE(anchor_twr_rx_handler(poll_snap, plen), "POLL accepted by anchor");
+    anchor_twr_process();  /* sends RESP */
+    save_tx_snapshot(resp_snap, sizeof(resp_snap), &rlen);
+
+    anchor_twr_tx_done_handler();
+    anchor_twr_process();  /* ANC_RX_WAIT */
+
+    /* Feed RESP to tag */
+    {
+        bool ok = tag_twr_rx_handler(resp_snap, rlen);
+        ASSERT_TRUE(ok, "RESP accepted by tag");
+    }
+    tag_twr_process();  /* sends FINAL */
+    save_tx_snapshot(final_snap, sizeof(final_snap), &flen);
+
+    tag_twr_tx_done_handler();
+    tag_twr_process();  /* WAIT_REPORT */
+
+    /* Feed FINAL to anchor */
+    ASSERT_TRUE(anchor_twr_rx_handler(final_snap, flen), "FINAL accepted by anchor");
+    anchor_twr_process();  /* sends REPORT */
+    save_tx_snapshot(report_snap, sizeof(report_snap), &rplen);
+
+    /* Assertions */
+    ASSERT_EQ(frame_src_addr(poll_snap), custom_tag,
+              "POLL source should be custom tag 0x002A");
+    ASSERT_EQ(frame_dst_addr(resp_snap), custom_tag,
+              "RESP destination should be custom tag 0x002A");
+    ASSERT_EQ(frame_src_addr(final_snap), custom_tag,
+              "FINAL source should be custom tag 0x002A");
+    ASSERT_EQ(frame_dst_addr(report_snap), custom_tag,
+              "REPORT destination should be custom tag 0x002A");
+
+    PASS();
+}
+
 static void test_single_rx_enable_per_exchange(void)
 {
     TEST("Single RX enable per FINAL->REPORT phase (no DWT_RESPONSE_EXPECTED)");
@@ -1421,33 +1482,40 @@ static void test_single_rx_enable_per_exchange(void)
 
     /* Send POLL */
     tag_twr_process();  /* IDLE -> SEND_POLL */
-    uint8_t poll_mode = stub_starttx_mode;
-    ASSERT_EQ(poll_mode, (uint8_t)DWT_START_TX_IMMEDIATE,
-              "POLL should use DWT_START_TX_IMMEDIATE (no RESPONSE_EXPECTED)");
+    ASSERT_EQ(stub_starttx_mode, (uint8_t)DWT_START_TX_IMMEDIATE,
+              "POLL should use DWT_START_TX_IMMEDIATE");
 
     tag_twr_tx_done_handler();  /* -> WAIT_RESP */
+    tag_twr_process();          /* WAIT_RESP entry (enables RX once) */
 
-    /* Feed RESP */
+    /* Feed RESP, advance to WAIT_REPORT */
     {
         uint8_t resp[FRAME_LEN_MIN];
         (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
         ASSERT_TRUE(tag_feed_rx(resp, FRAME_LEN_MIN), "RESP accepted");
     }
 
-    /* TAG process -> SEND_FINAL entry; verify no DWT_RESPONSE_EXPECTED */
-    uint8_t final_mode = stub_starttx_mode;
-    ASSERT_EQ(final_mode, (uint8_t)DWT_START_TX_DELAYED,
+    /* SEND_FINAL entry: verify no DWT_RESPONSE_EXPECTED */
+    ASSERT_EQ(stub_starttx_mode, (uint8_t)DWT_START_TX_DELAYED,
               "FINAL should use DWT_START_TX_DELAYED without RESPONSE_EXPECTED");
-    ASSERT_FALSE(final_mode == (uint8_t)(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED),
+    ASSERT_FALSE(stub_starttx_mode == (uint8_t)(DWT_START_TX_DELAYED | DWT_RESPONSE_EXPECTED),
                  "FINAL must NOT have DWT_RESPONSE_EXPECTED");
 
-    tag_twr_tx_done_handler();  /* -> WAIT_REPORT */
+    tag_twr_tx_done_handler();  /* -> WAIT_REPORT (rx_enabled = false) */
 
-    /* Now tag_twr_process for WAIT_REPORT will call dwt_rxenable once.
-     * We can verify rx_enabled was false before the call by checking that
-     * the process entry path hit the if (!tag_rx_enabled) branch.
-     * This is not trivially observable from stubs, but we verify the key
-     * behavior: no DWT_RESPONSE_EXPECTED was set. */
+    /* Record rxenable_count before WAIT_REPORT entry */
+    int rx_before = stub_rxenable_count;
+
+    /* First process call: enters WAIT_REPORT, enables RX once */
+    tag_twr_process();
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "WAIT_REPORT entry should enable RX exactly once");
+
+    /* Second process call: rx_enabled is true, so no additional enable */
+    int rx_after = stub_rxenable_count;
+    tag_twr_process();
+    ASSERT_EQ(stub_rxenable_count, rx_after,
+              "second WAIT_REPORT process should NOT re-enable RX");
 
     PASS();
 }
@@ -1700,6 +1768,51 @@ static void test_tx_complete_triggers_rx_entry(void)
  * Fix 5: TX stub offset handling tests
  * ========================================================================== */
 
+static void test_tx_stub_offset_boundary(void)
+{
+    TEST("dwt_writetxdata offset 116 + len 12 = 128 exactly (capacity)");
+
+    uint8_t test_data[12];
+    memset(test_data, 0xBB, sizeof(test_data));
+
+    stub_reset_all();
+    int32_t ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 116);
+    ASSERT_EQ(ret, (int32_t)DWT_SUCCESS,
+              "offset 116 + len 12 = 128 should succeed");
+    ASSERT_EQ(stub_tx_data_offset, (uint16_t)116, "offset should be 116");
+    ASSERT_EQ(stub_tx_data[116], (uint8_t)0xBB, "data should be at offset 116");
+    PASS();
+}
+
+static void test_tx_stub_failure_clears_len(void)
+{
+    TEST("dwt_writetxdata overflow does not set stub_tx_data_len_actual");
+
+    uint8_t test_data[12];
+    memset(test_data, 0xCC, sizeof(test_data));
+
+    stub_reset_all();
+
+    /* First, a successful write to set len_actual */
+    int32_t ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 0);
+    ASSERT_EQ(ret, (int32_t)DWT_SUCCESS,
+              "successful write should return DWT_SUCCESS");
+    ASSERT_EQ(stub_tx_data_len_actual, (uint16_t)12,
+              "len_actual should be 12 after successful write");
+
+    /* Now overflow — offset 120 + len 12 = 132 > 128 */
+    ret = dwt_writetxdata((uint16_t)sizeof(test_data), test_data, 120);
+    ASSERT_EQ(ret, (int32_t)DWT_ERROR,
+              "overflow should return DWT_ERROR");
+
+    /* len_actual should NOT be set to garbage — it should retain the previous
+     * value (12) from the last successful write. */
+    ASSERT_EQ(stub_tx_data_len_actual, (uint16_t)12,
+              "len_actual should not be corrupted by failed write");
+
+    PASS();
+}
+
 static void test_tx_stub_offset_zero(void)
 {
     TEST("dwt_writetxdata offset 0 (normal case)");
@@ -1860,6 +1973,7 @@ int main(void)
     test_stale_response_rejected();
     test_wrong_sequence_final_rejected();
     test_wrong_sequence_report_rejected();
+    test_non_default_tag_address();
     test_single_rx_enable_per_exchange();
     test_air_len_conversion();
 
@@ -1871,6 +1985,8 @@ int main(void)
     test_tx_complete_triggers_rx_entry();
 
     /* Fix 5: TX stub offset handling tests */
+    test_tx_stub_offset_boundary();
+    test_tx_stub_failure_clears_len();
     test_tx_stub_offset_zero();
     test_tx_stub_offset_within_capacity();
     test_tx_stub_offset_exceeds_capacity();

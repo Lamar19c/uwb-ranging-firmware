@@ -84,6 +84,9 @@ extern uint8_t  stub_starttx_mode;
 /* ---- dwt_rxenable call counter ---- */
 extern int      stub_rxenable_count;
 
+/** Controllable return value for dwt_rxenable() (0 = DWT_SUCCESS). */
+extern int      stub_rxenable_result;
+
 /* ---- dwt_forcetrxoff call counter ---- */
 extern int      stub_forcetrxoff_count;
 
@@ -96,6 +99,14 @@ extern int      stub_led_on_count;
 extern int      stub_led_off_count;
 extern int      stub_led_tick_count;
 extern int      stub_led_set_blink_count;
+
+/* ---- injectable RX data for dwt_readrxdata stub ---- */
+#define STUB_RX_BUFFER_CAPACITY  128U
+extern uint8_t  stub_rx_buffer[STUB_RX_BUFFER_CAPACITY];
+extern uint16_t stub_rx_buffer_len;
+
+/** Set injectable RX data returned by the dwt_readrxdata stub. */
+void stub_set_rx_data(const uint8_t *data, uint16_t len);
 
 /** Reset all stub recording state to defaults. */
 void stub_reset_all(void);
@@ -117,6 +128,15 @@ void led_set_blink(led_id_t id, uint32_t on_ms, uint32_t off_ms);
 void led_on(led_id_t id);
 void led_off(led_id_t id);
 void led_tick(void);
+
+/* ==========================================================================
+ * Radio test invoker — exposes production callbacks to host tests
+ * ========================================================================== */
+
+#ifdef UWB_HOST_TEST
+void uwb_radio_test_invoke_rx_ok(const dwt_cb_data_t *data);
+void uwb_radio_test_invoke_rx_error(const dwt_cb_data_t *data);
+#endif
 
 #ifdef __cplusplus
 }

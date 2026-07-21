@@ -48,10 +48,15 @@ bool     stub_tx_data_overflow   = false;
 uint8_t  stub_starttx_mode      = 0;
 
 int      stub_rxenable_count    = 0;
+int      stub_rxenable_result   = 0;   /* 0 = DWT_SUCCESS */
 
 int      stub_forcetrxoff_count = 0;
 
 const dwt_callbacks_s *stub_callbacks_ptr = NULL;
+
+/* ---- injectable RX data ---- */
+uint8_t  stub_rx_buffer[STUB_RX_BUFFER_CAPACITY] = {0};
+uint16_t stub_rx_buffer_len = 0;
 
 int      stub_led_flash_count    = 0;
 int      stub_led_on_count       = 0;
@@ -99,10 +104,14 @@ void stub_reset_all(void)
     stub_starttx_mode       = 0;
 
     stub_rxenable_count     = 0;
+    stub_rxenable_result    = 0;
 
     stub_forcetrxoff_count  = 0;
 
     stub_callbacks_ptr      = NULL;
+
+    memset(stub_rx_buffer, 0, sizeof(stub_rx_buffer));
+    stub_rx_buffer_len      = 0;
 
     stub_led_flash_count     = 0;
     stub_led_on_count        = 0;
@@ -206,14 +215,26 @@ int32_t dwt_rxenable(int32_t mode)
 {
     (void)mode;
     stub_rxenable_count++;
-    return 0;
+    return (int32_t)stub_rxenable_result;
 }
 
 void dwt_readrxdata(uint8_t *buffer, uint16_t length, uint16_t rxBufferOffset)
 {
-    (void)buffer;
-    (void)length;
     (void)rxBufferOffset;
+    if (buffer && length > 0 && stub_rx_buffer_len > 0) {
+        uint16_t copy_len = (length < stub_rx_buffer_len) ? length : stub_rx_buffer_len;
+        memcpy(buffer, stub_rx_buffer, copy_len);
+    }
+}
+
+void stub_set_rx_data(const uint8_t *data, uint16_t len)
+{
+    if (data && len <= sizeof(stub_rx_buffer)) {
+        memcpy(stub_rx_buffer, data, len);
+        stub_rx_buffer_len = len;
+    } else {
+        stub_rx_buffer_len = 0;
+    }
 }
 
 void dwt_forcetrxoff(void)
@@ -278,4 +299,97 @@ void led_off(led_id_t id)
 void led_tick(void)
 {
     stub_led_tick_count++;
+}
+
+/* ==========================================================================
+ * Additional stubs needed when compiling uwb_radio.c in host tests
+ * (no UWB_STUB_MODE, with UWB_HOST_TEST)
+ * ========================================================================== */
+
+int32_t deca_platform_init(void)
+{
+    return (int32_t)DWT_SUCCESS;
+}
+
+int32_t dwt_initialise(int32_t mode)
+{
+    (void)mode;
+    return (int32_t)DWT_SUCCESS;
+}
+
+uint32_t dwt_readdevid(void)
+{
+    return (uint32_t)DWT_DW3000_DEV_ID;
+}
+
+int32_t dwt_configure(dwt_config_t *config)
+{
+    (void)config;
+    return (int32_t)DWT_SUCCESS;
+}
+
+void dwt_setrxantennadelay(uint16_t antennaDly)
+{
+    (void)antennaDly;
+}
+
+void dwt_settxantennadelay(uint16_t antennaDly)
+{
+    (void)antennaDly;
+}
+
+void dwt_setinterrupt(uint32_t bitmask_lo, uint32_t bitmask_hi,
+                      dwt_INT_options_e INT_options)
+{
+    (void)bitmask_lo;
+    (void)bitmask_hi;
+    (void)INT_options;
+}
+
+void dwt_isr(void)
+{
+    /* no-op */
+}
+
+void dw3000_spi_slow_rate(void)
+{
+    /* no-op */
+}
+
+void dw3000_spi_fast_rate(void)
+{
+    /* no-op */
+}
+
+void reset_DWIC(void)
+{
+    /* no-op */
+}
+
+void wakeup_device_with_io(void)
+{
+    /* no-op */
+}
+
+/* Minimal HAL_NVIC stubs — uwb_radio_enable_interrupts calls these */
+void HAL_NVIC_SetPriority(int irq, uint32_t preempt, uint32_t sub)
+{
+    (void)irq;
+    (void)preempt;
+    (void)sub;
+}
+
+void HAL_NVIC_EnableIRQ(int irq)
+{
+    (void)irq;
+}
+
+/* Dummy peripheral handles — main.h declares these as extern */
+void *huart2 = NULL;
+void *hi2c1  = NULL;
+void *hspi1  = NULL;
+
+void Error_Handler(void)
+{
+    /* no-op in test */
 }

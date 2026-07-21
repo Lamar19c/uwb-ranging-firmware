@@ -344,3 +344,19 @@ void uwb_radio_process_irq(void)
     dwt_isr(); /* driver handles ALL SYS_STATUS parsing, clearing, and callbacks */
 #endif
 }
+
+/* ==========================================================================
+ * Host-test hooks — expose production callbacks to unit tests
+ * ========================================================================== */
+
+#ifdef UWB_HOST_TEST
+void uwb_radio_test_invoke_rx_ok(const dwt_cb_data_t *data)
+{
+    uwb_cb_rx_ok(data);
+}
+
+void uwb_radio_test_invoke_rx_error(const dwt_cb_data_t *data)
+{
+    uwb_cb_rx_error(data);
+}
+#endif

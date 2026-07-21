@@ -45,6 +45,19 @@
 #define TAG_RESP_TIMEOUT_MS    ((uint32_t)PER_ANCHOR_DEADLINE_MS)
 
 /* ==========================================================================
+ * Local helper — wrap-safe RX enable with return-value check
+ * ========================================================================== */
+
+/**
+ * @brief  Call dwt_rxenable(IMMEDIATE) and check the return value.
+ * @return true on DWT_SUCCESS, false on failure.
+ */
+static bool enable_rx_immediate(void)
+{
+    return dwt_rxenable(DWT_START_RX_IMMEDIATE) == DWT_SUCCESS;
+}
+
+/* ==========================================================================
  * Local helper — build a frame addressed to a specific 16-bit short addr
  * ========================================================================== */
 
@@ -297,7 +310,10 @@ void tag_twr_process(void)
 
         case TWR_WAIT_RESP:
             /* Enable RX and start the deadline timer. */
-            dwt_rxenable(DWT_START_RX_IMMEDIATE);
+            if (!enable_rx_immediate()) {
+                tag_twr_error_handler();
+                break;
+            }
             tag_timeout_start_ms = dw3000_port_tick_ms();
             tag_rx_enabled = true;
             break;
@@ -347,11 +363,11 @@ void tag_twr_process(void)
             break;
 
         case TWR_WAIT_REPORT:
-            /* Single RX enable: DWT_RESPONSE_EXPECTED is no longer used
-             * on FINAL TX, so the tag_tx_done_handler clears tag_rx_enabled
-             * and we are the sole owner of RX enablement here. */
             if (!tag_rx_enabled) {
-                dwt_rxenable(DWT_START_RX_IMMEDIATE);
+                if (!enable_rx_immediate()) {
+                    tag_twr_error_handler();
+                    break;
+                }
                 tag_rx_enabled = true;
             }
             tag_timeout_start_ms = dw3000_port_tick_ms();
@@ -550,13 +566,33 @@ static uint32_t anc_final_rx_ts = 0;
 
 /* ---- RX watchdog & exchange state ---- */
 static uint32_t anc_rx_start_ms = 0;
-static uint32_t anc_final_deadline_ms = 0;    /* deadline for Final after Poll accept */
+static uint32_t anc_final_wait_start_ms = 0;  /* tick at Poll accept, wrap-safe */
 static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
+static bool     anc_rx_failed = false;        /* set when RX-enable fails       */
 
 /* ---- Exchange context — validated across Poll/Final ---- */
 static uint16_t anc_tag_addr = 0;         /* tag address from Poll          */
 static uint8_t  anc_expected_seq = 0;     /* seq from Poll                  */
 static uint16_t anc_my_addr = 0;          /* this anchor's short address     */
+
+/* ==========================================================================
+ * Anchor — Final deadline helper (wrap-safe elapsed comparison)
+ * ========================================================================== */
+
+/**
+ * @brief  Check whether the per-exchange Final deadline has expired.
+ *
+ * Uses unsigned subtraction to correctly handle 32-bit HAL tick wraparound.
+ * anc_expecting_final must be true when this is called.
+ *
+ * @param  now  Current tick (dw3000_port_tick_ms).
+ * @return true if the deadline has elapsed.
+ */
+static bool anchor_final_wait_expired(uint32_t now)
+{
+    return anc_expecting_final &&
+           ((uint32_t)(now - anc_final_wait_start_ms) >= ANC_FINAL_DEADLINE_MS);
+}
 
 /* ==========================================================================
  * Anchor — initialisation
@@ -572,12 +608,14 @@ void anchor_twr_init(uint8_t anchor_id)
     dwt_configureframefilter(DWT_FF_ENABLE_802_15_4, DWT_FF_DATA_EN);
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
-    anc_state            = ANC_RX_WAIT;
-    anc_last_state       = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
-    anc_exchange_seq     = 0;
-    anc_tag_addr         = 0;
-    anc_expected_seq     = 0;
-    anc_my_addr          = my_addr;
+    anc_state               = ANC_RX_WAIT;
+    anc_last_state          = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
+    anc_exchange_seq        = 0;
+    anc_tag_addr            = 0;
+    anc_expected_seq        = 0;
+    anc_my_addr             = my_addr;
+    anc_rx_failed           = false;
+    anc_final_wait_start_ms = 0;
 }
 
 /* ==========================================================================
@@ -593,7 +631,12 @@ void anchor_twr_process(void)
         switch (anc_state) {
 
         case ANC_RX_WAIT:
-            dwt_rxenable(DWT_START_RX_IMMEDIATE);
+            if (!enable_rx_immediate()) {
+                anc_rx_failed = true;
+                dwt_forcetrxoff();
+            } else {
+                anc_rx_failed = false;
+            }
             anc_rx_start_ms = dw3000_port_tick_ms();
             break;
 
@@ -681,11 +724,26 @@ void anchor_twr_process(void)
     switch (anc_state) {
 
     case ANC_RX_WAIT:
-        /* RX watchdog: force TRX off + re-enable RX every 100 ms */
-        if (dw3000_port_tick_ms() - anc_rx_start_ms >= ANC_RX_WATCHDOG_MS) {
-            dwt_forcetrxoff();
-            dwt_rxenable(DWT_START_RX_IMMEDIATE);
-            anc_rx_start_ms = dw3000_port_tick_ms();
+        {
+            uint32_t now = dw3000_port_tick_ms();
+            /* Check per-exchange Final deadline BEFORE watchdog */
+            if (anchor_final_wait_expired(now)) {
+                anchor_twr_error_handler();
+                break;
+            }
+            /* RX watchdog: force TRX off + re-enable RX every 100 ms */
+            if ((uint32_t)(now - anc_rx_start_ms) >= ANC_RX_WATCHDOG_MS) {
+                if (!anc_rx_failed) {
+                    dwt_forcetrxoff();
+                }
+                if (!enable_rx_immediate()) {
+                    anc_rx_failed = true;
+                    dwt_forcetrxoff();
+                } else {
+                    anc_rx_failed = false;
+                }
+                anc_rx_start_ms = now;
+            }
         }
         break;
 
@@ -719,7 +777,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
             anc_expected_seq  = anc_exchange_seq;
             anc_state      = ANC_SEND_RESP;
             anc_last_state = ANC_RX_WAIT;
-            anc_final_deadline_ms = dw3000_port_tick_ms() + ANC_FINAL_DEADLINE_MS;
+            anc_final_wait_start_ms = dw3000_port_tick_ms();
             anc_expecting_final = true;  /* now ready to accept the Final */
             return true;
 
@@ -789,15 +847,13 @@ bool tag_twr_rearm_rx(void)
 {
     if (tag_state == TWR_WAIT_RESP) {
         if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_RESP_TIMEOUT_MS) {
-            dwt_rxenable(DWT_START_RX_IMMEDIATE);
-            return true;
+            return enable_rx_immediate();
         }
         return false;
     }
     if (tag_state == TWR_WAIT_REPORT) {
         if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_REPORT_TIMEOUT_MS) {
-            dwt_rxenable(DWT_START_RX_IMMEDIATE);
-            return true;
+            return enable_rx_immediate();
         }
         return false;
     }
@@ -812,14 +868,21 @@ bool anchor_twr_rearm_rx(void)
 
     /* If waiting for Final and the per-exchange deadline has expired,
      * enter timeout recovery instead of re-arming. */
-    if (anc_expecting_final) {
-        if (dw3000_port_tick_ms() >= anc_final_deadline_ms) {
-            anchor_twr_error_handler();
-            return false;
-        }
+    if (anchor_final_wait_expired(dw3000_port_tick_ms())) {
+        anchor_twr_error_handler();
+        return false;
     }
 
-    dwt_rxenable(DWT_START_RX_IMMEDIATE);
+    /*
+     * NOTE: ARFE/rejection must NOT reset anc_final_wait_start_ms,
+     * so we do not touch it here — only re-arm the receiver.
+     */
+    if (!enable_rx_immediate()) {
+        anc_rx_failed = true;
+        dwt_forcetrxoff();
+        return false;
+    }
+    anc_rx_failed = false;
     return true;
 }
 
@@ -838,7 +901,9 @@ void tag_twr_error_handler(void)
 void anchor_twr_error_handler(void)
 {
     dwt_forcetrxoff();
-    anc_state            = ANC_RX_WAIT;
-    anc_last_state       = ANC_SEND_REPORT;
-    anc_expecting_final  = false;
+    anc_state               = ANC_RX_WAIT;
+    anc_last_state          = ANC_SEND_REPORT;
+    anc_expecting_final     = false;
+    anc_rx_failed           = false;
+    anc_final_wait_start_ms = 0;
 }
