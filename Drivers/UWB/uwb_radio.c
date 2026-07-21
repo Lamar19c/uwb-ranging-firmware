@@ -2,6 +2,8 @@
  * @file    uwb_radio.c
  * @brief   DWM3000 radio initialisation and IRQ handling.
  *
+ * Uses the real Qorvo DW3000 driver (v08.02.02) via deca_compat.c layer.
+ *
  * Hardware bindings (from shared_config.h):
  *   - SPI1  (PA4=CS, PA5=SCK, PA6=MISO, PA7=MOSI)
  *   - RSTN  (PB1)   — active-low reset
@@ -17,6 +19,8 @@
 #include "uwb_twr.h"
 #include "dw3000_port.h"
 #include "deca_device_api.h"
+#include "deca_platform.h"
+#include "dw3000_deca_regs.h"
 #include "main.h"
 
 #include "stm32f1xx_hal.h"
@@ -32,6 +36,42 @@ static uint8_t uwb_channel = 5;
 
 /** Flag: set once uwb_radio_init() succeeds. */
 static bool radio_initialized = false;
+
+/* ==========================================================================
+ * Default DW3000 configuration (channel 5, PRF 64 MHz, 6.8 Mbps)
+ * ========================================================================== */
+
+static const dwt_config_t cfg_ch5 = {
+    .chan          = 5,
+    .txPreambLength = DWT_PLEN_128,
+    .rxPAC          = DWT_PAC8,
+    .txCode         = 9,               /* PRF 64 MHz */
+    .rxCode         = 9,
+    .sfdType        = DWT_SFD_IEEE_4A,
+    .dataRate       = DWT_BR_6M8,
+    .phrMode        = DWT_PHRMODE_STD,
+    .phrRate        = DWT_PHRRATE_STD,
+    .sfdTO          = DWT_SFDTOC_DEF,
+    .stsMode        = DWT_STS_MODE_OFF,
+    .stsLength      = DWT_STS_LEN_64,
+    .pdoaMode       = DWT_PDOA_M0,
+};
+
+static const dwt_config_t cfg_ch9 = {
+    .chan          = 9,
+    .txPreambLength = DWT_PLEN_128,
+    .rxPAC          = DWT_PAC8,
+    .txCode         = 9,               /* PRF 64 MHz */
+    .rxCode         = 9,
+    .sfdType        = DWT_SFD_IEEE_4A,
+    .dataRate       = DWT_BR_6M8,
+    .phrMode        = DWT_PHRMODE_STD,
+    .phrRate        = DWT_PHRRATE_STD,
+    .sfdTO          = DWT_SFDTOC_DEF,
+    .stsMode        = DWT_STS_MODE_OFF,
+    .stsLength      = DWT_STS_LEN_64,
+    .pdoaMode       = DWT_PDOA_M0,
+};
 
 /* ==========================================================================
  * Initialisation
@@ -51,7 +91,10 @@ bool uwb_radio_init(void)
     /* ---- 2. DEV_ID check via raw SPI ---- */
     uint32_t dev_id = uwb_radio_read_dev_id();
 
-    if (dev_id != DWT_DEVICE_ID) {
+    if (dev_id != (uint32_t)DWT_DW3000_DEV_ID
+        && dev_id != (uint32_t)DWT_QM33110_DEV_ID
+        && dev_id != (uint32_t)DWT_DW3000_PDOA_DEV_ID
+        && dev_id != (uint32_t)DWT_QM33120_PDOA_DEV_ID) {
         radio_initialized = false;
         return false;
     }
@@ -73,11 +116,19 @@ bool uwb_radio_init(void)
      * and return false.
      */
 
-    /* 4a. Load Qorvo driver (with firmware / microcode) */
+    /* 3. Platform init — probe the real driver */
+    if (deca_platform_init() != DWT_SUCCESS) {
+        printf("deca_platform_init (dwt_probe) failed\r\n");
+        radio_initialized = false;
+        return false;
+    }
+
+    /* 4a. Initialise device (read OTP, etc.) */
     {
-        int ret = dwt_initialise(DWT_LOADUCODE);
+        int32_t ret = dwt_initialise(DWT_READ_OTP_PID | DWT_READ_OTP_LID
+                                     | DWT_READ_OTP_BAT | DWT_READ_OTP_TMP);
         if (ret != DWT_SUCCESS) {
-            printf("dwt_initialise failed: %d\r\n", ret);
+            printf("dwt_initialise failed: %ld\r\n", (long)ret);
             radio_initialized = false;
             return false;
         }
@@ -85,8 +136,7 @@ bool uwb_radio_init(void)
 
     /* 4b. Configure channel / PRF / preamble / data rate */
     {
-        dwt_config_t config = (uwb_channel == 9) ? DWT_CH9_PRF64
-                                                  : DWT_CH5_PRF64;
+        dwt_config_t config = (uwb_channel == 9) ? cfg_ch9 : cfg_ch5;
         if (dwt_configure(&config) != DWT_SUCCESS) {
             printf("dwt_configure failed\r\n");
             radio_initialized = false;
@@ -101,19 +151,21 @@ bool uwb_radio_init(void)
     /* 4d. PAN ID, short address, frame filtering */
     dwt_setpanid(0xDECA);
     dwt_setaddress16(TAG_SHORT_ADDR);
-    dwt_enableframefilter(DWT_FF_DATA_EN);
+    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
 
-    /* 4e. RX timeout */
-    dwt_setrxtimeout(RX_TIMEOUT_UUS);
+    /* 4e. RX timeout (in ~1.0256 us units) */
+    dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
     /* 4f. DWM3000 interrupt mask:
-     *   RXFCG = RX good frame, TFRS = TX done,
-     *   ALL_RX_ERR = PHY header + frame check errors,
-     *   ALL_RX_TO  = frame wait + preamble detect timeout */
-    dwt_setinterrupt(SYS_STATUS_RXFCG_BIT_MASK
-                     | SYS_STATUS_TXFRS_BIT_MASK
-                     | SYS_STATUS_ALL_RX_ERR
-                     | SYS_STATUS_ALL_RX_TO, 1);
+     *   RXFCG = RX good frame, TXFRS = TX done,
+     *   ALL_RX_ERR = PHY header + FCS + sync loss + SFD timeout + ARFE + CIA + CP errors,
+     *   ALL_RX_TO  = frame wait + preamble detect + CP error timeouts */
+    dwt_setinterrupt(DWT_INT_RXFCG_BIT_MASK
+                     | DWT_INT_TXFRS_BIT_MASK
+                     | (uint32_t)SYS_STATUS_ALL_RX_ERR
+                     | (uint32_t)SYS_STATUS_ALL_RX_TO,
+                     0U,
+                     DWT_ENABLE_INT_ONLY);
 
     /* 4g. NVIC (belt-and-suspenders — already done in MX_GPIO_Init) */
     uwb_radio_enable_interrupts();
@@ -135,7 +187,7 @@ bool uwb_radio_init(void)
 uint32_t uwb_radio_read_dev_id(void)
 {
     uint8_t rx[4] = {0};
-    uint8_t hdr    = 0x40;  /* Register 0x00 + read bit (bit 7 = 1) */
+    uint8_t hdr   = 0x40;  /* Register 0x00 + read bit (bit 7 = 1) */
 
     dw3000_spi_read(&hdr, 1, rx, 4);
 
@@ -154,12 +206,12 @@ void uwb_radio_configure_channel(uint8_t channel)
     dwt_config_t config;
 
     if (channel == 5) {
-        config = DWT_CH5_PRF64;
+        config = cfg_ch5;
     } else if (channel == 9) {
-        config = DWT_CH9_PRF64;
+        config = cfg_ch9;
     } else {
         channel = 5;
-        config = DWT_CH5_PRF64;
+        config = cfg_ch5;
     }
 
     dwt_configure(&config);
@@ -196,14 +248,14 @@ void uwb_radio_process_irq(void)
         return;
     }
 
-    uint32_t status = dwt_read32bitreg(SYS_STATUS_ID);
+    uint32_t status = uwb_reg_read32(SYS_STATUS_ID);
 
-    if (status & SYS_STATUS_RXFCG_BIT_MASK) {
+    if (status & DWT_INT_RXFCG_BIT_MASK) {
         uint8_t  rx_buf[128];
-        uint16_t rx_len = dwt_read32bitreg(RX_FINFO_ID) & RX_FINFO_RXFLEN_MASK;
+        uint16_t rx_len = uwb_reg_read32(RX_FINFO_ID) & RX_FINFO_RXFLEN_BIT_MASK;
 
         if (rx_len > sizeof(rx_buf)) {
-            rx_len = sizeof(rx_buf);
+            rx_len = (uint16_t)sizeof(rx_buf);
         }
 
         dwt_readrxdata(rx_buf, rx_len, 0);
@@ -215,7 +267,7 @@ void uwb_radio_process_irq(void)
 #endif
     }
 
-    if (status & SYS_STATUS_TXFRS_BIT_MASK) {
+    if (status & DWT_INT_TXFRS_BIT_MASK) {
 #ifdef TAG_MODE
         tag_twr_tx_done_handler();
 #else
@@ -232,5 +284,5 @@ void uwb_radio_process_irq(void)
         dwt_rxenable(DWT_START_RX_IMMEDIATE);
     }
 
-    dwt_write32bitreg(SYS_STATUS_ID, status);
+    uwb_reg_write32(SYS_STATUS_ID, status);
 }

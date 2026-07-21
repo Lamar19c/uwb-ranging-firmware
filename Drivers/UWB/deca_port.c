@@ -1,31 +1,31 @@
 /**
  * @file    deca_port.c
- * @brief   Qorvo DW3000 platform bridge — translates Qorvo SPI API calls into
- *          our dw3000_port.h primitives.
+ * @brief   Qorvo DW3000 platform bridge — sleep, delay, mutex, reset, wakeup.
  *
- * These functions are the implementation side of the port contract that the
- * Qorvo `decawave-uwb-dw3000-c` driver expects.  The Qorvo driver sends raw
- * header bytes (1 or 3 bytes long) via writetospi() / readfromspi(), and we
- * forward them directly to the SPI layer without any lossy compression.
+ * These are global functions that the real Qorvo DW3000 driver calls directly
+ * by name (deca_sleep, deca_usleep, deca_mtx_lock/unlock, reset_DWIC,
+ * wakeup_device_with_io).
+ *
+ * SPI access is handled separately in dw3000_driver/deca_platform.c via
+ * the dwt_spi_s function pointer interface.
  */
 
-#include "dw3000_port.h"        /* dw3000_spi_write, dw3000_spi_read, ...   */
-#include "deca_device_api.h"    /* Qorvo type aliases (uint8, uint16, etc.) */
+#include "dw3000_port.h"
+#include <stdint.h>
 
 /* ==========================================================================
- * SPI access — Qorvo driver calls these to talk to DWM3000
+ * Critical section — SPI mutex (called by the real driver as decamutexon/off)
  * ========================================================================== */
 
-void writetospi(uint16 headerLength, const uint8 *headerBuffer,
-                uint32 bodyLength, const uint8 *bodyBuffer)
+int decamutexon(void)
 {
-    dw3000_spi_write(headerBuffer, headerLength, bodyBuffer, bodyLength);
+    dw3000_enter_critical();
+    return 0;
 }
 
-void readfromspi(uint16 headerLength, const uint8 *headerBuffer,
-                 uint32 readlength, uint8 *readBuffer)
+void decamutexoff(void)
 {
-    dw3000_spi_read(headerBuffer, headerLength, readBuffer, readlength);
+    dw3000_leave_critical();
 }
 
 /* ==========================================================================
@@ -37,23 +37,9 @@ void deca_sleep(unsigned int time_ms)
     dw3000_sleep_ms((uint32_t)time_ms);
 }
 
-void deca_usleep(unsigned int time_us)
+void deca_usleep(unsigned long time_us)
 {
     dw3000_delay_us((uint32_t)time_us);
-}
-
-/* ==========================================================================
- * Critical section — mutex lock/unlock for SPI transactions
- * ========================================================================== */
-
-void deca_mtx_lock(void)
-{
-    dw3000_enter_critical();
-}
-
-void deca_mtx_unlock(void)
-{
-    dw3000_leave_critical();
 }
 
 /* ==========================================================================

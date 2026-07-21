@@ -206,8 +206,8 @@ void tag_twr_init(uint16_t tag_addr)
 {
     dwt_setpanid(0xDECA);
     dwt_setaddress16(tag_addr);
-    dwt_enableframefilter(DWT_FF_DATA_EN);
-    dwt_setrxtimeout(RX_TIMEOUT_UUS);
+    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
+    dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
     tag_curr_anchor         = 0;
     tag_state               = TWR_IDLE;
@@ -251,7 +251,7 @@ void tag_twr_process(void)
                 tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
                 dwt_writetxdata(len, tx_buf, 0);
-                dwt_writetxfctrl(len, 0, false);
+                dwt_writetxfctrl(len, 0, 0);
                 if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
                     tag_twr_error_handler();
                 }
@@ -274,7 +274,7 @@ void tag_twr_process(void)
                 tag_expected_seq       = (uint8_t)(tag_seq - 1);
 
                 dwt_writetxdata(len, tx_buf, 0);
-                dwt_writetxfctrl(len, 0, false);
+                dwt_writetxfctrl(len, 0, 0);
                 if (dwt_starttx(DWT_START_TX_IMMEDIATE) != 0) {
                     tag_twr_error_handler();
                 }
@@ -312,7 +312,7 @@ void tag_twr_process(void)
                 uwb_pack_ts(tx_buf, TS_FINAL_TX_IDX, tag_final_tx_predicted);
 
                 dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
+                dwt_writetxfctrl(FRAME_LEN_FULL, 0, 0);
 
                 /*
                  * DW3000 dwt_setdelayedtrxtime() expects the TX time in
@@ -438,7 +438,7 @@ bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
             return false;
         }
         /* Save Response-RX timestamp */
-        tag_resp_rx_ts = dwt_readrxtimestamplo32();
+        tag_resp_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
         tag_state      = TWR_SEND_FINAL;
         tag_last_state  = TWR_WAIT_RESP;  /* force re-entry */
         return true;
@@ -546,8 +546,8 @@ void anchor_twr_init(uint8_t anchor_id)
 
     dwt_setpanid(0xDECA);
     dwt_setaddress16(my_addr);
-    dwt_enableframefilter(DWT_FF_DATA_EN);
-    dwt_setrxtimeout(RX_TIMEOUT_UUS);
+    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
+    dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
     anc_state            = ANC_RX_WAIT;
     anc_last_state       = ANC_SEND_REPORT;  /* force re-entry on 1st process call */
@@ -587,7 +587,7 @@ void anchor_twr_process(void)
                 (void)build_addressed_frame(tx_buf, anc_seq++, FC_RESP, TAG_SHORT_ADDR, anc_my_addr);
 
                 dwt_writetxdata(FRAME_LEN_MIN, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_MIN, 0, false);
+                dwt_writetxfctrl(FRAME_LEN_MIN, 0, 0);
 
                 /*
                  * DW3000: TX time must be right-shifted by 8 bits
@@ -624,7 +624,7 @@ void anchor_twr_process(void)
                 uwb_pack_ts(tx_buf, TS_FINAL_RX_IDX, anc_final_rx_ts);
 
                 dwt_writetxdata(FRAME_LEN_FULL, tx_buf, 0);
-                dwt_writetxfctrl(FRAME_LEN_FULL, 0, false);
+                dwt_writetxfctrl(FRAME_LEN_FULL, 0, 0);
 
                 /*
                  * DW3000: TX time must be right-shifted by 8 bits
@@ -678,7 +678,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
 
     case ANC_RX_WAIT:
         if (func == FC_POLL && validate_frame(rx_buf, rx_len, FC_POLL)) {
-            anc_poll_rx_ts = dwt_readrxtimestamplo32();
+            anc_poll_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
             /* Save tag address and sequence for Final verification */
             anc_tag_addr     = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
             anc_expected_seq = rx_buf[2];
@@ -704,7 +704,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
             if (rx_len < FRAME_LEN_FULL) {
                 return false;
             }
-            anc_final_rx_ts = dwt_readrxtimestamplo32();
+            anc_final_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
             anc_state       = ANC_SEND_REPORT;
             anc_last_state  = ANC_RX_WAIT;
             anc_expecting_final = false;

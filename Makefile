@@ -65,6 +65,7 @@ FPUFLAGS  = -mfloat-abi=soft
 # --- C flags ---------------------------------------------------------------
 C_DEFS  = -DSTM32F103xB
 C_DEFS += -DUSE_HAL_DRIVER
+C_DEFS += -DUSE_DRV_DW3000
 C_DEFS += $(MODE_DEF)
 C_DEFS += $(STUB_DEF)
 
@@ -98,7 +99,7 @@ LDFLAGS   = $(CPUFLAGS) $(FPUFLAGS)
 LDFLAGS  += -T$(LDSCRIPT)
 LDFLAGS  += -specs=nano.specs -specs=nosys.specs
 LDFLAGS  += -Wl,--gc-sections
-LDFLAGS  += -Wl,--no-warn-exidx
+# --no-warn-exidx removed — not supported by all ARM toolchain versions
 LDFLAGS  += -Wl,-Map=$(subst .elf,.map,$(TARGET_ELF))
 LDFLAGS  += -Wl,--print-memory-usage
 LDFLAGS  += -Wl,--start-group -lc -lm -Wl,--end-group
@@ -139,13 +140,16 @@ HAL_SRC += $(wildcard Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c_ex.c)
 APP_SRC  = Application/led_manager.c
 APP_SRC += Application/config_store.c
 
-# UWB driver sources — real Qorvo SDK files (must exist unless in STUB mode)
-UWB_REAL_SRC  = $(wildcard Drivers/UWB/dw3000_driver/dw3000.c)
-UWB_REAL_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_hal.c)
-UWB_REAL_SRC += $(wildcard Drivers/UWB/dw3000_driver/dw3000_spi.c)
+# UWB driver sources — real Qorvo DW3000 SDK files
+UWB_REAL_SRC  = Drivers/UWB/dw3000_driver/deca_interface.c
+UWB_REAL_SRC += Drivers/UWB/dw3000_driver/deca_rsl.c
+UWB_REAL_SRC += Drivers/UWB/dw3000_driver/deca_compat.c
+UWB_REAL_SRC += Drivers/UWB/dw3000_driver/dw3000_device.c
+UWB_REAL_SRC += Drivers/UWB/dw3000_driver/qmath.c
+UWB_REAL_SRC += Drivers/UWB/dw3000_driver/deca_platform.c
 
 # UWB stub driver (only linked in stub mode)
-UWB_STUB_SRC  = Drivers/UWB/dw3000_driver/deca_device_api.c
+UWB_STUB_SRC  = Drivers/UWB/dw3000_driver/deca_stub.c
 
 # UWB platform sources (always linked)
 UWB_PORT_SRC  = Drivers/UWB/dw3000_port.c
@@ -205,14 +209,14 @@ ifeq ($(UWB_STUB_MODE), 1)
 	@echo " RADIO DRIVER: STUB / NO RF                   "
 	@echo "=============================================="
 else
-ifneq ($(UWB_REAL_SRC),)
+ifneq ($(wildcard Drivers/UWB/dw3000_driver/dw3000_device.c),)
 	@echo "=============================================="
 	@echo " RADIO DRIVER: Qorvo DW3000 (real)            "
 	@echo "=============================================="
 else
 	$(error Real Qorvo DW3000 driver not found. \
-	        Expected: Drivers/UWB/dw3000_driver/dw3000.c, dw3000_hal.c, dw3000_spi.c \
-	        from https://github.com/Decawave/decawave-uwb-dw3000-c. \
+	        Expected: Drivers/UWB/dw3000_driver/dw3000_device.c \
+	        etc. from the integrated Qorvo v08.02.02 driver. \
 	        To build without real RF, use: UWB_STUB_MODE=1)
 endif
 endif
