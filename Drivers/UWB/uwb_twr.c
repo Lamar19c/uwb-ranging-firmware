@@ -790,8 +790,8 @@ void anchor_twr_process(void)
                         anc_rx_enabled = false;
                     }
                     /* End current exchange if active; always ensure idle RX is
-                     * rescheduled via the next watchdog cycle (anc_rx_start_ms
-                     * is stale, so watchdog will fire immediately). */
+                     * rescheduled via the normal watchdog cycle (up to
+                     * ANC_RX_WATCHDOG_MS delay — not immediate). */
                     if (anc_expecting_final) {
                         anchor_twr_error_handler();
                     }
@@ -971,7 +971,8 @@ bool anchor_twr_rearm_rx(void)
 
 void tag_twr_error_handler(void)
 {
-    dwt_forcetrxoff();
+    /* TWR_TIMEOUT entry action is the sole owner of dwt_forcetrxoff().
+     * This function only transitions the state — never calls force-off. */
     tag_state            = TWR_TIMEOUT;
     tag_last_state       = TWR_WAIT_RESP;
     tag_rx_enabled       = false;

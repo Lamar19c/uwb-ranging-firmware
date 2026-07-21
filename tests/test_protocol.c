@@ -708,14 +708,18 @@ static void test_rx_timeout_triggers_forcetrxoff(void)
     tag_twr_process();
 
     /* TWR_TIMEOUT entry calls dwt_forcetrxoff() */
-    ASSERT_TRUE(stub_forcetrxoff_count >= 1,
-                "timeout should trigger dwt_forcetrxoff");
+    ASSERT_EQ(stub_forcetrxoff_count, 1,
+              "timeout triggers exactly 1 dwt_forcetrxoff");
 
-    /* Also check error handler directly */
+    /* error_handler does NOT force-off (TWR_TIMEOUT entry is sole owner) */
     stub_reset_all();
     tag_twr_error_handler();
-    ASSERT_TRUE(stub_forcetrxoff_count >= 1,
-                "error handler should call dwt_forcetrxoff");
+    ASSERT_EQ(stub_forcetrxoff_count, 0,
+              "error_handler alone does NOT forcetrxoff");
+    /* Followed by TWR_TIMEOUT entry → single force-off */
+    tag_twr_process();
+    ASSERT_EQ(stub_forcetrxoff_count, 1,
+              "error_handler + TWR_TIMEOUT entry = exactly 1 forcetrxoff total");
     PASS();
 }
 

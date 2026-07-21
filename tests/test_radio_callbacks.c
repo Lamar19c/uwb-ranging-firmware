@@ -804,6 +804,111 @@ static void test_tag_double_rxenable_failure_single_forcetrxoff(void)
     PASS();
 }
 
+/* ==========================================================================
+ * Test TAG-7: error_handler + TWR_TIMEOUT = exactly 1 forcetrxoff
+ * ========================================================================== */
+
+static void test_tag_error_handler_single_forcetrxoff(void)
+{
+    TEST("TAG: error_handler then TWR_TIMEOUT -> total forcetrxoff = 1");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();           /* IDLE -> SEND_POLL */
+    tag_twr_tx_done_handler();   /* -> WAIT_RESP */
+    tag_twr_process();           /* WAIT_RESP entry: RX succeeds */
+
+    /* Call error_handler directly (simulates RX timeout callback) */
+    int foff_before = stub_forcetrxoff_count;
+    tag_twr_error_handler();  /* sets tag_state=TWR_TIMEOUT, no force-off */
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before,
+              "error_handler: no forcetrxoff (TWR_TIMEOUT entry does it)");
+
+    /* Next process enters TWR_TIMEOUT */
+    tag_twr_process();
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before + 1,
+              "TWR_TIMEOUT entry: exactly 1 forcetrxoff total");
+
+    PASS();
+}
+
+/* ==========================================================================
+ * Test TAG-8: TX start failure -> 1 forcetrxoff total
+ * ========================================================================== */
+
+static void test_tag_tx_start_failure_single_forcetrxoff(void)
+{
+    TEST("TAG: TX start failure -> exactly 1 forcetrxoff");
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();           /* IDLE -> SEND_POLL (sends POLL) */
+    tag_twr_tx_done_handler();   /* -> WAIT_RESP */
+    tag_twr_process();           /* WAIT_RESP entry: RX succeeds */
+
+    /* Inject correct RESP -> accepted, -> SEND_FINAL */
+    { uint8_t resp[FRAME_LEN_MIN];
+      (void)build_test_frame(resp, 0, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+      stub_set_rx_data(resp, FRAME_LEN_MIN);
+      dwt_cb_data_t cb = {0}; cb.datalength = (uint16_t)(FRAME_LEN_MIN + FCS_LEN);
+      uwb_radio_test_invoke_rx_ok(&cb); }
+    ASSERT_EQ(stub_tx_data_call_count, 1,
+              "only POLL sent so far");
+
+    /* Force TX start to fail */
+    stub_starttx_result = (int)DWT_ERROR;
+    int foff_before = stub_forcetrxoff_count;
+    tag_twr_process();  /* SEND_FINAL entry: TX fails -> error_handler -> TWR_TIMEOUT */
+
+    /* No force-off from error_handler. Next process does TWR_TIMEOUT entry. */
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before,
+              "TX failure path: no forcetrxoff yet");
+    tag_twr_process();  /* TWR_TIMEOUT entry */
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before + 1,
+              "TWR_TIMEOUT entry: exactly 1 forcetrxoff total");
+
+    PASS();
+}
+
+/* ==========================================================================
+ * Test TAG-9: recovery double failure -> next POLL is to Anchor 2
+ * ========================================================================== */
+
+static void test_tag_double_failure_next_poll_to_anchor2(void)
+{
+    TEST("TAG: double failure -> next POLL destination is Anchor 2");
+
+    uint8_t resp_wrong[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    tag_twr_init(TAG_SHORT_ADDR);
+    tag_twr_process();           /* IDLE -> SEND_POLL to anchor 1 */
+    tag_twr_tx_done_handler();   /* -> WAIT_RESP */
+    tag_twr_process();           /* WAIT_RESP entry: RX succeeds */
+
+    /* Re-arm fails (DWT_ERROR), recovery retry also fails -> TIMEOUT.
+     * TWR_TIMEOUT entry advances anchor index to 2. */
+    stub_rxenable_result = (int)DWT_ERROR;
+    (void)build_test_frame(resp_wrong, 99, FC_RESP, TAG_SHORT_ADDR, ANCHOR_ADDR(1));
+    stub_set_rx_data(resp_wrong, FRAME_LEN_MIN);
+    { dwt_cb_data_t cb = {0}; cb.datalength = (uint16_t)(FRAME_LEN_MIN + FCS_LEN);
+      uwb_radio_test_invoke_rx_ok(&cb); }
+    tag_twr_process();  /* during-state: retry fails -> sets TWR_TIMEOUT */
+    tag_twr_process();  /* TWR_TIMEOUT entry: force-off, advance to anchor 2 */
+
+    /* Next process: TWR_IDLE -> SEND_POLL to anchor 2.
+     * stub_tx_data[5:6] = destination short address, little-endian.
+     * ANCHOR_ADDR(2) = 0x0003. */
+    stub_rxenable_result = 0;
+    tag_twr_process();  /* sends POLL to anchor 2 */
+    ASSERT_TRUE(stub_tx_data_call_count > 0, "POLL should have been sent");
+    { uint16_t dst = (uint16_t)(stub_tx_data[5] | (stub_tx_data[6] << 8));
+      ASSERT_EQ(dst, ANCHOR_ADDR(2),
+                "next POLL destination is Anchor 2 (index advanced once)"); }
+
+    PASS();
+}
+
 #endif /* TAG_MODE */
 
 /* ==========================================================================
@@ -959,6 +1064,9 @@ int main(void)
     test_tag_rxenable_failure_recovery_accept_resp();
     test_tag_process_timeout_no_reenable();
     test_tag_double_rxenable_failure_single_forcetrxoff();
+    test_tag_error_handler_single_forcetrxoff();
+    test_tag_tx_start_failure_single_forcetrxoff();
+    test_tag_double_failure_next_poll_to_anchor2();
 #else
     printf("=== Anchor Radio Callback Tests ===\n\n");
     test_anchor_wrong_seq_final_rearms();
