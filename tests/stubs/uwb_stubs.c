@@ -48,6 +48,7 @@ bool     stub_tx_data_overflow   = false;
 uint8_t  stub_starttx_mode      = 0;
 
 int      stub_rxenable_count    = 0;
+int      stub_rxenable_last_mode = 0;
 int      stub_rxenable_result   = 0;   /* 0 = DWT_SUCCESS */
 
 int      stub_forcetrxoff_count = 0;
@@ -104,6 +105,7 @@ void stub_reset_all(void)
     stub_starttx_mode       = 0;
 
     stub_rxenable_count     = 0;
+    stub_rxenable_last_mode = 0;
     stub_rxenable_result    = 0;
 
     stub_forcetrxoff_count  = 0;
@@ -213,18 +215,19 @@ int32_t dwt_starttx(uint8_t mode)
 
 int32_t dwt_rxenable(int32_t mode)
 {
-    (void)mode;
+    stub_rxenable_last_mode = (int)mode;
     stub_rxenable_count++;
     return (int32_t)stub_rxenable_result;
 }
 
 void dwt_readrxdata(uint8_t *buffer, uint16_t length, uint16_t rxBufferOffset)
 {
-    (void)rxBufferOffset;
-    if (buffer && length > 0 && stub_rx_buffer_len > 0) {
-        uint16_t copy_len = (length < stub_rx_buffer_len) ? length : stub_rx_buffer_len;
-        memcpy(buffer, stub_rx_buffer, copy_len);
-    }
+    if (!buffer || length == 0) return;
+    if ((uint32_t)rxBufferOffset + (uint32_t)length > STUB_RX_BUFFER_CAPACITY) return;
+    if (rxBufferOffset >= stub_rx_buffer_len) return;
+    uint16_t avail = (uint16_t)(stub_rx_buffer_len - rxBufferOffset);
+    uint16_t copy_len = (length < avail) ? length : avail;
+    memcpy(buffer, stub_rx_buffer + rxBufferOffset, copy_len);
 }
 
 void stub_set_rx_data(const uint8_t *data, uint16_t len)

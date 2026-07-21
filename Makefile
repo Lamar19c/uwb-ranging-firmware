@@ -292,6 +292,7 @@ build/test_protocol: tests/test_protocol.c $(TEST_COMMON_SRCS) $(TEST_HEADERS)
 	@mkdir -p build
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB \
+	    -MMD -MP -MF build/test_protocol.d \
 	    -o build/test_protocol \
 	    tests/test_protocol.c tests/stubs/uwb_stubs.c \
 	    Drivers/UWB/uwb_twr.c \
@@ -302,6 +303,7 @@ build/test_radio_tag: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Drivers/U
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
 	    -DTAG_MODE -DUWB_HOST_TEST \
+	    -MMD -MP -MF build/test_radio_tag.d \
 	    -o build/test_radio_tag \
 	    tests/test_radio_callbacks.c tests/stubs/uwb_stubs.c \
 	    Drivers/UWB/uwb_twr.c Drivers/UWB/uwb_radio.c \
@@ -312,7 +314,11 @@ build/test_radio_anchor: tests/test_radio_callbacks.c $(TEST_COMMON_SRCS) Driver
 	gcc -Wall -Wextra -Wconversion -std=c11 \
 	    -Itests/stubs -Ishared -IDrivers/UWB -IDrivers/UWB/dw3000_driver \
 	    -DANCHOR_MODE -DUWB_HOST_TEST \
+	    -MMD -MP -MF build/test_radio_anchor.d \
 	    -o build/test_radio_anchor \
 	    tests/test_radio_callbacks.c tests/stubs/uwb_stubs.c \
 	    Drivers/UWB/uwb_twr.c Drivers/UWB/uwb_radio.c \
 	    -lm
+
+# --- Host test auto-dependency files -----
+-include $(wildcard build/test_*.d)

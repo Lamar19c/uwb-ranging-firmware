@@ -83,6 +83,7 @@ extern uint8_t  stub_starttx_mode;
 
 /* ---- dwt_rxenable call counter ---- */
 extern int      stub_rxenable_count;
+extern int      stub_rxenable_last_mode;
 
 /** Controllable return value for dwt_rxenable() (0 = DWT_SUCCESS). */
 extern int      stub_rxenable_result;

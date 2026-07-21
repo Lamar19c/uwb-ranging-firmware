@@ -333,8 +333,45 @@ static void test_anchor_process_detects_deadline(void)
     anchor_twr_process();
 
     /* Error handler should have been called (calls dwt_forcetrxoff) */
-    ASSERT_TRUE(stub_forcetrxoff_count > forctrxoff_before,
-                "process should trigger error handler on deadline expiry");
+    ASSERT_EQ(stub_forcetrxoff_count, forctrxoff_before + 1,
+              "process should trigger error handler on deadline expiry");
+
+    PASS();
+}
+
+#endif /* ANCHOR_MODE */
+
+/* ==========================================================================
+ * Test 5A2: Anchor — wraparound: process does NOT timeout when elapsed < 50
+ * ========================================================================== */
+
+#ifdef ANCHOR_MODE
+
+static void test_anchor_deadline_wraparound_not_expired_process(void)
+{
+    TEST("Anchor process: wraparound, elapsed < 50ms -> no timeout");
+
+    uint8_t poll_buf[FRAME_LEN_MIN];
+
+    stub_reset_all();
+    stub_tick_ms = (uint32_t)(UINT32_MAX - 20);
+
+    anchor_twr_init(1);
+    anchor_twr_process();
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    ASSERT_TRUE(anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN), "POLL accepted");
+    anchor_twr_process();
+    anchor_twr_tx_done_handler();
+    anchor_twr_process();
+
+    int forctrxoff_before = stub_forcetrxoff_count;
+    /* Advance: (UINT32_MAX - 20) + 49 = UINT32_MAX + 29 -> wraps to 29.
+     * Elapsed = (uint32_t)(29 - (UINT32_MAX - 20)) = 49 < 50, NOT expired. */
+    stub_tick_ms = 29;
+
+    anchor_twr_process();  /* during-state: anchor_final_wait_expired returns false */
+    ASSERT_EQ(stub_forcetrxoff_count, forctrxoff_before,
+              "elapsed < 50ms across wraparound should NOT trigger timeout");
 
     PASS();
 }
@@ -482,41 +519,53 @@ static void test_anchor_deadline_wraparound_rearm(void)
 
 static void test_rxenable_failure(void)
 {
-    TEST("dwt_rxenable returns DWT_ERROR -> re-arm returns false");
+    TEST("Anchor: rxenable fails in callback -> recovery_pending -> process retries");
 
     stub_reset_all();
     stub_rxenable_result = (int)DWT_ERROR;
 
-    /* TAG re-arm with rxenable failure */
-    {
-        tag_twr_init(TAG_SHORT_ADDR);
-        tag_twr_process();          /* IDLE -> SEND_POLL */
-        tag_twr_tx_done_handler();  /* -> WAIT_RESP */
-        tag_twr_process();          /* WAIT_RESP entry */
+    uint8_t poll_buf[FRAME_LEN_MIN];
+    anchor_twr_init(1);
+    anchor_twr_process();
+    (void)build_test_frame(poll_buf, 0, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    (void)anchor_twr_rx_handler(poll_buf, FRAME_LEN_MIN);
+    anchor_twr_process();
+    anchor_twr_tx_done_handler();
+    anchor_twr_process();  /* ANC_RX_WAIT entry: enables RX */
 
-        /* Force re-arm: should return false due to rxenable failure */
-        bool rearmed = tag_twr_rearm_rx();
-        ASSERT_FALSE(rearmed,
-                     "tag re-arm should return false when rxenable fails");
-    }
+    int rx_before   = stub_rxenable_count;
+    int foff_before  = stub_forcetrxoff_count;
 
-    /* Anchor re-arm with rxenable failure */
+    /* Inject wrong-seq FINAL via production callback. Re-arm will fail. */
+    { uint8_t fw[FRAME_LEN_FULL]; memset(fw, 0, sizeof(fw));
+      (void)build_test_frame(fw, 99, FC_FINAL, ANCHOR_ADDR(1), TAG_ADDR);
+      stub_set_rx_data(fw, FRAME_LEN_FULL);
+      dwt_cb_data_t cb = {0}; cb.datalength = (uint16_t)(FRAME_LEN_FULL + FCS_LEN);
+      uwb_radio_test_invoke_rx_ok(&cb); }
+
+    /* Callback tried exactly 1 re-arm (failed). No forcetrxoff in callback. */
+    ASSERT_EQ(stub_rxenable_count, rx_before + 1,
+              "callback should attempt exactly 1 re-arm");
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before,
+              "callback must NOT call forcetrxoff");
+
+    /* Fix rxenable. Next process retries once and succeeds. */
+    stub_rxenable_result = 0;
+    int rx_before2 = stub_rxenable_count;
+    anchor_twr_process();
+    ASSERT_EQ(stub_rxenable_count, rx_before2 + 1,
+              "next process retries rxenable exactly once");
+    ASSERT_EQ(stub_forcetrxoff_count, foff_before,
+              "recovery retry NOT call forcetrxoff again");
+
+    /* Now can accept a valid POLL */
     stub_reset_all();
-    stub_rxenable_result = (int)DWT_ERROR;
-    {
-        anchor_twr_init(1);
-        anchor_twr_process();  /* ANC_RX_WAIT entry */
-        (void)anchor_twr_rearm_rx();  /* fails, sets anc_rx_enabled = false */
-
-        /* A second re-arm should also return false while rx is not enabled */
-        bool rearmed = anchor_twr_rearm_rx();
-        ASSERT_FALSE(rearmed,
-                     "anchor re-arm should return false when anc_rx_enabled is false");
-
-        /* forcetrxoff should have been called (once per failure) */
-        ASSERT_TRUE(stub_forcetrxoff_count >= 1,
-                    "rxenable failure should call forcetrxoff on anchor");
-    }
+    anchor_twr_init(1);
+    anchor_twr_process();
+    uint8_t p2[FRAME_LEN_MIN];
+    (void)build_test_frame(p2, 5, FC_POLL, ANCHOR_ADDR(1), TAG_ADDR);
+    ASSERT_TRUE(anchor_twr_rx_handler(p2, FRAME_LEN_MIN),
+                "after recovery, valid POLL is accepted");
 
     PASS();
 }
@@ -671,6 +720,7 @@ int main(void)
     test_anchor_rx_error_during_final_wait();
     test_anchor_process_detects_deadline();
     test_anchor_rearm_refuses_on_deadline();
+    test_anchor_deadline_wraparound_not_expired_process();
     test_anchor_deadline_wraparound_process();
     test_anchor_deadline_wraparound_rearm();
     test_anchor_watchdog_rxenable_failure();

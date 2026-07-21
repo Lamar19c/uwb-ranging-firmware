@@ -131,9 +131,9 @@ static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
     if (!uwb_radio_air_len_to_payload(datalen, (uint16_t)sizeof(rx_buf),
                                       &payload_len)) {
 #ifdef TAG_MODE
-        tag_twr_rearm_rx();
+        (void)tag_twr_rearm_rx();
 #else
-        anchor_twr_rearm_rx();
+        (void)anchor_twr_rearm_rx();
 #endif
         return;
     }
@@ -144,7 +144,7 @@ static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
     {
         bool accepted = tag_twr_rx_handler(rx_buf, payload_len);
         if (!accepted) {
-            tag_twr_rearm_rx();
+            (void)tag_twr_rearm_rx();
         }
         /* If accepted, don't rearm — the next state entry will enable RX */
     }
@@ -152,7 +152,7 @@ static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
     {
         bool accepted = anchor_twr_rx_handler(rx_buf, payload_len);
         if (!accepted) {
-            anchor_twr_rearm_rx();
+            (void)anchor_twr_rearm_rx();
         }
         /* If accepted, don't rearm — the next state entry will enable RX */
     }

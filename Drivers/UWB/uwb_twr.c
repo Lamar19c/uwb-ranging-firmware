@@ -216,6 +216,9 @@ static uint32_t tag_timeout_start_ms = 0;
 /* ---- Flag: RX has been enabled for the current wait state ---- */
 static bool     tag_rx_enabled = false;
 
+/* ---- Recovery: set when rearm fails in callback, retried once in process ---- */
+static bool     tag_recovery_pending = false;
+
 /* ---- Exchange context — validated on incoming frames ---- */
 static uint16_t tag_active_anchor_addr = 0;  /* set when Poll is sent       */
 static uint8_t  tag_expected_seq = 0;         /* seq we expect in Response/Report */
@@ -309,7 +312,17 @@ void tag_twr_process(void)
             break;
 
         case TWR_WAIT_RESP:
-            /* Enable RX and start the deadline timer. */
+            /* Retry once if previous rearm failed in callback */
+            if (tag_recovery_pending) {
+                tag_recovery_pending = false;
+                if (enable_rx_immediate()) {
+                    tag_rx_enabled = true;
+                    tag_timeout_start_ms = dw3000_port_tick_ms();
+                    break;
+                }
+                tag_twr_error_handler();
+                break;
+            }
             if (!enable_rx_immediate()) {
                 tag_twr_error_handler();
                 break;
@@ -363,7 +376,8 @@ void tag_twr_process(void)
             break;
 
         case TWR_WAIT_REPORT:
-            if (!tag_rx_enabled) {
+            if (!tag_rx_enabled || tag_recovery_pending) {
+                tag_recovery_pending = false;
                 if (!enable_rx_immediate()) {
                     tag_twr_error_handler();
                     break;
@@ -569,6 +583,7 @@ static uint32_t anc_rx_start_ms = 0;
 static uint32_t anc_final_wait_start_ms = 0;  /* tick at Poll accept, wrap-safe */
 static bool     anc_expecting_final = false;  /* only accept Final after valid Poll */
 static bool     anc_rx_enabled = false;       /* true when RX is active         */
+static bool     anc_recovery_pending = false;  /* rearm failed, retry in process  */
 
 /* ---- Exchange context — validated across Poll/Final ---- */
 static uint16_t anc_tag_addr = 0;         /* tag address from Poll          */
@@ -731,6 +746,16 @@ void anchor_twr_process(void)
                 anchor_twr_error_handler();
                 break;
             }
+            /* Recovery: rearm failed in callback — retry once immediately */
+            if (anc_recovery_pending) {
+                anc_recovery_pending = false;
+                if (enable_rx_immediate()) {
+                    anc_rx_enabled = true;
+                    anc_rx_start_ms = now;
+                }
+                /* On failure: anc_rx_enabled stays false */
+                break;
+            }
             /* RX watchdog: force TRX off + re-enable RX every 100 ms */
             if ((uint32_t)(now - anc_rx_start_ms) >= ANC_RX_WATCHDOG_MS) {
                 if (anc_rx_enabled) {
@@ -740,8 +765,10 @@ void anchor_twr_process(void)
                 if (enable_rx_immediate()) {
                     anc_rx_enabled = true;
                     anc_rx_start_ms = now;
+                } else {
+                    anc_recovery_pending = true;
                 }
-                /* On failure: anc_rx_enabled stays false, next process retries */
+                /* On failure: anc_rx_enabled stays false, recovery_pending set */
             }
         }
         break;
@@ -844,19 +871,24 @@ void anchor_twr_tx_done_handler(void)
 
 bool tag_twr_rearm_rx(void)
 {
+    bool ok = false;
     if (tag_state == TWR_WAIT_RESP) {
         if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_RESP_TIMEOUT_MS) {
-            return enable_rx_immediate();
+            ok = enable_rx_immediate();
         }
-        return false;
-    }
-    if (tag_state == TWR_WAIT_REPORT) {
+    } else if (tag_state == TWR_WAIT_REPORT) {
         if ((dw3000_port_tick_ms() - tag_timeout_start_ms) < TAG_REPORT_TIMEOUT_MS) {
-            return enable_rx_immediate();
+            ok = enable_rx_immediate();
         }
+    }
+    if (!ok) {
+        tag_rx_enabled = false;
+        tag_recovery_pending = true;
         return false;
     }
-    return false;
+    tag_rx_enabled = true;
+    tag_recovery_pending = false;
+    return true;
 }
 
 bool anchor_twr_rearm_rx(void)
@@ -873,15 +905,17 @@ bool anchor_twr_rearm_rx(void)
     }
 
     /*
-     * NOTE: ARFE/rejection must NOT reset anc_final_wait_start_ms,
-     * so we do not touch it here — only re-arm the receiver.
+     * NOTE: ARFE/rejection must NOT reset anc_final_wait_start_ms.
+     * Callback must NOT call dwt_forcetrxoff() — that belongs to process().
+     * On failure, set recovery_pending; process() retries once next tick.
      */
     if (!enable_rx_immediate()) {
         anc_rx_enabled = false;
-        dwt_forcetrxoff();
+        anc_recovery_pending = true;
         return false;
     }
     anc_rx_enabled = true;
+    anc_recovery_pending = false;
     return true;
 }
 
@@ -893,8 +927,10 @@ bool anchor_twr_rearm_rx(void)
 void tag_twr_error_handler(void)
 {
     dwt_forcetrxoff();
-    tag_state      = TWR_TIMEOUT;
-    tag_last_state = TWR_WAIT_RESP;
+    tag_state            = TWR_TIMEOUT;
+    tag_last_state       = TWR_WAIT_RESP;
+    tag_rx_enabled       = false;
+    tag_recovery_pending = false;
 }
 
 void anchor_twr_error_handler(void)
@@ -904,5 +940,6 @@ void anchor_twr_error_handler(void)
     anc_last_state          = ANC_SEND_REPORT;
     anc_expecting_final     = false;
     anc_rx_enabled          = false;
+    anc_recovery_pending    = false;
     anc_final_wait_start_ms = 0;
 }
