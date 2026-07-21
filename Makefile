@@ -232,7 +232,7 @@ $(BUILD_DIR):
 # --- ELF linking -----------------------------------------------------------
 $(TARGET_ELF): $(OBJECTS)
 	@echo "Linking $(TARGET_ELF)..."
-	$(LD) -o $@ $(OBJECTS) $(LDFLAGS) -lm
+	$(LD) -o $@ $(OBJECTS) $(LDFLAGS)
 
 # --- C compilation ---------------------------------------------------------
 $(BUILD_DIR)/%.o: %.c

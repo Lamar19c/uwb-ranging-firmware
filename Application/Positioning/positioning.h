@@ -18,7 +18,8 @@ struct NMEA_Generator;
 typedef struct {
     float    distances[4];        /* latest distance per anchor (0=invalid) */
     uint32_t last_update_ms[4];   /* tick when each anchor was last updated */
-    bool     fresh[4];            /* new sample available since last process */
+    bool     has_sample[4];       /* ever received at least one sample */
+    bool     pending[4];          /* new sample not yet fed to EKF */
     bool     valid[4];            /* current sample is range-valid */
 } anchor_state_t;
 
