@@ -965,9 +965,12 @@ bool anchor_twr_rearm_rx(void)
 }
 
 /* ==========================================================================
- * Error handlers — called for: RX timeout, TX data write failure,
- * TX start failure, and from TAG during-state recovery double-failure.
- * RX errors use the rearm functions above, not these handlers.
+ * Error handlers — used for protocol timeout/deadline, TX setup/start
+ * failures, and selected recovery failures.  RX decode/errors use the
+ * rearm functions where applicable.
+ *
+ * TAG during-state recovery double-failure does NOT call error_handler;
+ * it transitions directly to TWR_TIMEOUT to avoid double force-off.
  *
  * TAG: does NOT call dwt_forcetrxoff() — TWR_TIMEOUT entry is sole owner.
  * ========================================================================== */
