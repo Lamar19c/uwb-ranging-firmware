@@ -10,16 +10,19 @@
  */
 
 #include "deca_platform.h"
+#include "deca_device_api.h"
+#include "deca_interface.h"
+#include "deca_port.h"
 #include "dw3000_port.h"
-#include "deca_ull.h"
-#include "dw3000_deca_regs.h"
 
 #include <stddef.h>
 
-/* Platform functions — implemented in deca_port.c */
-extern void reset_DWIC(void);
-extern void wakeup_device_with_io(void);
+/* ==========================================================================
+ * Static device object — passed to dwt_probe() so the driver uses our
+ * externally-allocated dwchip_s instead of an internal static.
+ * ========================================================================== */
 
+static struct dwchip_s dw3000_chip;
 
 /* ==========================================================================
  * SPI wrapper functions — match the dwt_spi_s function pointer signatures
@@ -120,7 +123,7 @@ static const struct dwt_driver_s *driver_list[] = {
 int32_t deca_platform_init(void)
 {
     struct dwt_probe_s probe = {
-        .dw                    = NULL,  /* use static_dw inside compat layer */
+        .dw                    = &dw3000_chip,
         .spi                   = (void *)&dw3000_spi_iface,
         .wakeup_device_with_io = wakeup_device_with_io,
         .driver_list           = (struct dwt_driver_s **)driver_list,
@@ -129,46 +132,3 @@ int32_t deca_platform_init(void)
 
     return dwt_probe(&probe);
 }
-
-struct dwchip_s *deca_platform_get_dw(void)
-{
-    /* dwt_update_dw(NULL) returns the current dw without changing it */
-    return dwt_update_dw(NULL);
-}
-
-/* ==========================================================================
- * Register-level access shims — for use by uwb_radio.c IRQ handler
- * ========================================================================== */
-
-/**
- * @brief  Read a 32-bit register by its file ID.
- *
- * Uses the public dwt_read32bitoffsetreg() from deca_ull.h.
- *
- * @param regFileID  Register file ID (e.g. SYS_STATUS_ID = 0x44)
- * @return Register value
- */
-uint32_t uwb_reg_read32(uint32_t regFileID)
-{
-    struct dwchip_s *dw = deca_platform_get_dw();
-    if (dw == NULL) {
-        return 0U;
-    }
-    return dwt_read32bitoffsetreg(dw, regFileID, 0U);
-}
-
-/**
- * @brief  Write a 32-bit register by its file ID.
- *
- * @param regFileID  Register file ID (e.g. SYS_STATUS_ID = 0x44)
- * @param value      Value to write
- */
-void uwb_reg_write32(uint32_t regFileID, uint32_t value)
-{
-    struct dwchip_s *dw = deca_platform_get_dw();
-    if (dw == NULL) {
-        return;
-    }
-    dwt_write32bitoffsetreg(dw, regFileID, 0U, value);
-}
-

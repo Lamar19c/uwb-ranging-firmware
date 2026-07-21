@@ -20,21 +20,11 @@
  * ========================================================================== */
 
 /**
- * @brief  Full DWM3000 bring-up: hardware reset, SPI init, DEV_ID check.
- * @return true if the DWM3000 responded with the expected device ID,
+ * @brief  Full DWM3000 bring-up: hardware reset, driver probe, DEV_ID check.
+ * @return true if the DWM3000 was successfully initialised,
  *         false on communication failure or ID mismatch.
  */
 bool uwb_radio_init(void);
-
-/**
- * @brief  Read the 32-bit DEV_ID register (SPI register 0x00).
- * @return Raw 32-bit device ID. DWM3000 expected value: 0xDECA3000.
- *
- * This function performs a raw SPI read and can be used as a quick
- * connectivity / presence check even when the full Qorvo driver is not
- * loaded.
- */
-uint32_t uwb_radio_read_dev_id(void);
 
 /**
  * @brief  Configure the DWM3000 RF channel and associated parameters.
@@ -63,13 +53,10 @@ void uwb_radio_enable_interrupts(void);
 /**
  * @brief  Process a pending DWM3000 interrupt.
  *
- * Reads the DWM3000 status register and dispatches to the appropriate
- * handler (TWR state machine, error logger). Must be called from the
- * main loop or the EXTI ISR deferred-processing path.
- *
- * When the real Qorvo driver is integrated this function will call
- * dwt_isr() and then route to the TWR handler based on event flags.
- * With stubs it reads the raw SPI status register.
+ * Delegates to dwt_isr() which handles all SYS_STATUS register parsing,
+ * interrupt clearing, and callback dispatch to the TWR state machine.
+ * Must be called from the main loop or the EXTI ISR deferred-processing
+ * path.
  */
 void uwb_radio_process_irq(void);
 

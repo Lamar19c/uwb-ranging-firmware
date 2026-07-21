@@ -2,7 +2,7 @@
  * @file    uwb_radio.c
  * @brief   DWM3000 radio initialisation and IRQ handling.
  *
- * Uses the real Qorvo DW3000 driver (v08.02.02) via deca_compat.c layer.
+ * Uses the real Qorvo DW3000 driver (v08.02.02).
  *
  * Hardware bindings (from shared_config.h):
  *   - SPI1  (PA4=CS, PA5=SCK, PA6=MISO, PA7=MOSI)
@@ -11,16 +11,16 @@
  *   - WAKEUP(PB10)  — active-high wakeup pulse
  *
  * Two build modes, selected by UWB_STUB_MODE:
- *   - UWB_STUB_MODE defined: raw-SPI DEV_ID check only; no RF transmit.
+ *   - UWB_STUB_MODE defined: no real RF hardware access.
  *   - UWB_STUB_MODE not defined: full Qorvo driver initialisation.
  */
 
 #include "uwb_radio.h"
 #include "uwb_twr.h"
+#include "deca_port.h"
 #include "dw3000_port.h"
 #include "deca_device_api.h"
 #include "deca_platform.h"
-#include "dw3000_deca_regs.h"
 #include "main.h"
 
 #include "stm32f1xx_hal.h"
@@ -74,12 +74,100 @@ static const dwt_config_t cfg_ch9 = {
 };
 
 /* ==========================================================================
+ * Driver callbacks — routed to the appropriate TWR state machine
+ * (only used in real driver mode)
+ * ========================================================================== */
+
+#ifndef UWB_STUB_MODE
+
+static void uwb_cb_tx_done(const dwt_cb_data_t *cb_data);
+static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data);
+static void uwb_cb_rx_timeout(const dwt_cb_data_t *cb_data);
+static void uwb_cb_rx_error(const dwt_cb_data_t *cb_data);
+
+static dwt_callbacks_s uwb_callbacks = {
+    .cbTxDone   = uwb_cb_tx_done,
+    .cbRxOk     = uwb_cb_rx_ok,
+    .cbRxTo     = uwb_cb_rx_timeout,
+    .cbRxErr    = uwb_cb_rx_error,
+    .cbSPIErr   = NULL,
+    .cbSPIRDErr = NULL,
+    .cbSPIRdy   = NULL,
+    .cbDualSPIEv = NULL,
+    .cbFrmRdy   = NULL,
+    .cbCiaDone  = NULL,
+    .devErr     = NULL,
+    .cbSysEvent = NULL,
+};
+
+/**
+ * @brief  TX-done callback: save timestamp, advance TWR state machine.
+ */
+static void uwb_cb_tx_done(const dwt_cb_data_t *cb_data)
+{
+    (void)cb_data;
+#ifdef TAG_MODE
+    tag_twr_tx_done_handler();
+#else
+    anchor_twr_tx_done_handler();
+#endif
+}
+
+/**
+ * @brief  RX-good callback: read frame from DW3000 buffer, dispatch to TWR FSM.
+ */
+static void uwb_cb_rx_ok(const dwt_cb_data_t *cb_data)
+{
+    uint8_t  rx_buf[128];
+    uint16_t rx_len = cb_data->datalength;
+
+    if (rx_len > sizeof(rx_buf)) {
+        rx_len = (uint16_t)sizeof(rx_buf);
+    }
+
+    dwt_readrxdata(rx_buf, rx_len, 0);
+
+#ifdef TAG_MODE
+    tag_twr_rx_handler(rx_buf, rx_len);
+#else
+    anchor_twr_rx_handler(rx_buf, rx_len);
+#endif
+}
+
+/**
+ * @brief  RX-timeout callback: notify TWR FSM of the error.
+ */
+static void uwb_cb_rx_timeout(const dwt_cb_data_t *cb_data)
+{
+    (void)cb_data;
+#ifdef TAG_MODE
+    tag_twr_error_handler();
+#else
+    anchor_twr_error_handler();
+#endif
+}
+
+/**
+ * @brief  RX-error callback: same recovery as timeout.
+ */
+static void uwb_cb_rx_error(const dwt_cb_data_t *cb_data)
+{
+    (void)cb_data;
+#ifdef TAG_MODE
+    tag_twr_error_handler();
+#else
+    anchor_twr_error_handler();
+#endif
+}
+
+#endif /* !UWB_STUB_MODE */
+
+/* ==========================================================================
  * Initialisation
  * ========================================================================== */
 
 /**
- * @brief  Hardware reset, DEV_ID verification, and (in real mode) full
- *         Qorvo driver initialisation.
+ * @brief  Hardware reset, driver probe, and full Qorvo driver initialisation.
  */
 bool uwb_radio_init(void)
 {
@@ -88,78 +176,67 @@ bool uwb_radio_init(void)
     reset_DWIC();
     wakeup_device_with_io();
 
-    /* ---- 2. DEV_ID check via raw SPI ---- */
-    uint32_t dev_id = uwb_radio_read_dev_id();
-
-    if (dev_id != (uint32_t)DWT_DW3000_DEV_ID
-        && dev_id != (uint32_t)DWT_QM33110_DEV_ID
-        && dev_id != (uint32_t)DWT_DW3000_PDOA_DEV_ID
-        && dev_id != (uint32_t)DWT_QM33120_PDOA_DEV_ID) {
-        radio_initialized = false;
-        return false;
-    }
-
 #ifdef UWB_STUB_MODE
     /*
-     * Stub mode: DEV_ID matched but we do NOT initialise the real Qorvo
-     * driver.  All dwt_*() calls below will be no-op stubs that return
-     * success without touching hardware.
+     * Stub mode: no real hardware access.
      */
-    printf("RADIO DRIVER: STUB / NO RF\r\n");
+    printf("Driver: STUB (no RF hardware access)\r\n");
     radio_initialized = true;
     return true;
 
 #else
     /*
      * Real mode: full Qorvo driver initialisation.
-     * Every HAL/Qorvo call is checked — on failure we print what failed
-     * and return false.
      */
 
-    /* 3. Platform init — probe the real driver */
+    /* 2. Initialize platform and probe the driver */
     if (deca_platform_init() != DWT_SUCCESS) {
-        printf("deca_platform_init (dwt_probe) failed\r\n");
-        radio_initialized = false;
+        printf("DWM3000: probe failed\r\n");
         return false;
     }
 
-    /* 4a. Initialise device (read OTP, etc.) */
+    /* 3. Initialize driver (reads OTP, loads firmware) */
     {
         int32_t ret = dwt_initialise(DWT_READ_OTP_PID | DWT_READ_OTP_LID
                                      | DWT_READ_OTP_BAT | DWT_READ_OTP_TMP);
         if (ret != DWT_SUCCESS) {
-            printf("dwt_initialise failed: %ld\r\n", (long)ret);
-            radio_initialized = false;
+            printf("DWM3000: initialise failed: %ld\r\n", (long)ret);
             return false;
         }
     }
 
-    /* 4b. Configure channel / PRF / preamble / data rate */
+    /* 4. Read and verify DEV_ID via driver API */
     {
-        dwt_config_t config = (uwb_channel == 9) ? cfg_ch9 : cfg_ch5;
-        if (dwt_configure(&config) != DWT_SUCCESS) {
-            printf("dwt_configure failed\r\n");
-            radio_initialized = false;
+        uint32_t dev_id = dwt_readdevid();
+        printf("DWM3000 DEV_ID: 0x%08lX\r\n", (unsigned long)dev_id);
+        if (dev_id != (uint32_t)DWT_DW3000_DEV_ID
+            && dev_id != (uint32_t)DWT_QM33110_DEV_ID
+            && dev_id != (uint32_t)DWT_DW3000_PDOA_DEV_ID
+            && dev_id != (uint32_t)DWT_QM33120_PDOA_DEV_ID) {
+            printf("DWM3000: unexpected DEV_ID (expected 0xDECA0302)\r\n");
             return false;
         }
     }
 
-    /* 4c. Set antenna delays (calibration values) */
-    dwt_settxantennadelay(TX_ANT_DLY_DEFAULT);
+    /* 5. Configure channel */
+    uwb_radio_configure_channel(uwb_channel);
+
+    /* 6. Set antenna delays (from config) */
     dwt_setrxantennadelay(RX_ANT_DLY_DEFAULT);
+    dwt_settxantennadelay(TX_ANT_DLY_DEFAULT);
 
-    /* 4d. PAN ID, short address, frame filtering */
+    /* 7. Configure PAN ID, address, frame filtering */
     dwt_setpanid(0xDECA);
-    dwt_setaddress16(TAG_SHORT_ADDR);
-    dwt_configureframefilter(DWT_FF_DATA_EN, 0);
+    dwt_configureframefilter(DWT_FF_DATA_EN | DWT_FF_ACK_EN,
+                             DWT_FF_DATA_EN | DWT_FF_ACK_EN);
 
-    /* 4e. RX timeout (in ~1.0256 us units) */
+    /* 8. Set RX timeout */
     dwt_setrxtimeout((uint32_t)RX_TIMEOUT_UUS);
 
-    /* 4f. DWM3000 interrupt mask:
-     *   RXFCG = RX good frame, TXFRS = TX done,
-     *   ALL_RX_ERR = PHY header + FCS + sync loss + SFD timeout + ARFE + CIA + CP errors,
-     *   ALL_RX_TO  = frame wait + preamble detect + CP error timeouts */
+    /* 9. Register callbacks */
+    dwt_setcallbacks(&uwb_callbacks);
+
+    /* 10. Enable interrupts in the DW3000 */
     dwt_setinterrupt(DWT_INT_RXFCG_BIT_MASK
                      | DWT_INT_TXFRS_BIT_MASK
                      | (uint32_t)SYS_STATUS_ALL_RX_ERR
@@ -167,34 +244,17 @@ bool uwb_radio_init(void)
                      0U,
                      DWT_ENABLE_INT_ONLY);
 
-    /* 4g. NVIC (belt-and-suspenders — already done in MX_GPIO_Init) */
-    uwb_radio_enable_interrupts();
-
-    /* 4h. Switch to full-speed SPI */
+    /* 11. Switch to fast SPI */
     dw3000_spi_fast_rate();
 
-    printf("DWM3000: Ready (CH%d)\r\n", uwb_channel);
+    /* 12. Enable NVIC interrupt */
+    uwb_radio_enable_interrupts();
+
+    printf("Driver: DW3000 real, dwt_uwb_driver 08.02.02\r\n");
 
     radio_initialized = true;
     return true;
 #endif
-}
-
-/* ==========================================================================
- * DEV_ID read — raw SPI access
- * ========================================================================== */
-
-uint32_t uwb_radio_read_dev_id(void)
-{
-    uint8_t rx[4] = {0};
-    uint8_t hdr   = 0x40;  /* Register 0x00 + read bit (bit 7 = 1) */
-
-    dw3000_spi_read(&hdr, 1, rx, 4);
-
-    return ((uint32_t)rx[3] << 24)
-         | ((uint32_t)rx[2] << 16)
-         | ((uint32_t)rx[1] << 8)
-         |  (uint32_t)rx[0];
 }
 
 /* ==========================================================================
@@ -239,7 +299,7 @@ void uwb_radio_enable_interrupts(void)
 }
 
 /* ==========================================================================
- * IRQ processing
+ * IRQ processing — delegates entirely to the driver's dwt_isr()
  * ========================================================================== */
 
 void uwb_radio_process_irq(void)
@@ -248,41 +308,9 @@ void uwb_radio_process_irq(void)
         return;
     }
 
-    uint32_t status = uwb_reg_read32(SYS_STATUS_ID);
-
-    if (status & DWT_INT_RXFCG_BIT_MASK) {
-        uint8_t  rx_buf[128];
-        uint16_t rx_len = uwb_reg_read32(RX_FINFO_ID) & RX_FINFO_RXFLEN_BIT_MASK;
-
-        if (rx_len > sizeof(rx_buf)) {
-            rx_len = (uint16_t)sizeof(rx_buf);
-        }
-
-        dwt_readrxdata(rx_buf, rx_len, 0);
-
-#ifdef TAG_MODE
-        tag_twr_rx_handler(rx_buf, rx_len);
+#ifdef UWB_STUB_MODE
+    (void)0; /* nothing to do in stub mode */
 #else
-        anchor_twr_rx_handler(rx_buf, rx_len);
+    dwt_isr(); /* driver handles ALL SYS_STATUS parsing, clearing, and callbacks */
 #endif
-    }
-
-    if (status & DWT_INT_TXFRS_BIT_MASK) {
-#ifdef TAG_MODE
-        tag_twr_tx_done_handler();
-#else
-        anchor_twr_tx_done_handler();
-#endif
-    }
-
-    if (status & (SYS_STATUS_ALL_RX_ERR | SYS_STATUS_ALL_RX_TO)) {
-#ifdef TAG_MODE
-        tag_twr_error_handler();
-#else
-        anchor_twr_error_handler();
-#endif
-        dwt_rxenable(DWT_START_RX_IMMEDIATE);
-    }
-
-    uwb_reg_write32(SYS_STATUS_ID, status);
 }

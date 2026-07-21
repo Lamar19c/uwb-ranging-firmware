@@ -12,8 +12,6 @@
 #include "deca_device_api.h"
 #include "deca_interface.h"
 #include "deca_platform.h"
-#include "deca_ull.h"
-#include "dw3000_deca_regs.h"
 
 #ifdef UWB_STUB_MODE
 
@@ -26,33 +24,6 @@
 int32_t deca_platform_init(void)
 {
     return DWT_SUCCESS;  /* stub: pretend probe succeeded */
-}
-
-struct dwchip_s *deca_platform_get_dw(void)
-{
-    return NULL;  /* stub: no real dw */
-}
-
-/* ==========================================================================
- * Register access shims
- * ========================================================================== */
-
-uint32_t uwb_reg_read32(uint32_t regFileID)
-{
-    (void)regFileID;
-    if (regFileID == SYS_STATUS_ID) {
-        return 0U;  /* no events pending */
-    }
-    if (regFileID == RX_FINFO_ID) {
-        return 0U;  /* no RX data */
-    }
-    return 0U;
-}
-
-void uwb_reg_write32(uint32_t regFileID, uint32_t value)
-{
-    (void)regFileID;
-    (void)value;
 }
 
 /* ==========================================================================
@@ -263,6 +234,11 @@ void dwt_setinterrupt(uint32_t bitmask_lo, uint32_t bitmask_hi,
     (void)bitmask_lo;
     (void)bitmask_hi;
     (void)INT_options;
+}
+
+void dwt_isr(void)
+{
+    /* no-op in stub mode */
 }
 
 void dwt_writesysstatuslo(uint32_t mask)

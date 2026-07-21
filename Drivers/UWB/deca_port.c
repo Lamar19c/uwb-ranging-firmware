@@ -3,28 +3,35 @@
  * @brief   Qorvo DW3000 platform bridge — sleep, delay, mutex, reset, wakeup.
  *
  * These are global functions that the real Qorvo DW3000 driver calls directly
- * by name (deca_sleep, deca_usleep, deca_mtx_lock/unlock, reset_DWIC,
- * wakeup_device_with_io).
+ * by name (deca_sleep, deca_usleep, decamutexon/off, reset_DWIC,
+ * wakeup_device_with_io). Their APIs are declared in deca_device_api.h.
  *
  * SPI access is handled separately in dw3000_driver/deca_platform.c via
  * the dwt_spi_s function pointer interface.
  */
 
+#include "deca_device_api.h"
+#include "deca_port.h"
 #include "dw3000_port.h"
 #include <stdint.h>
 
 /* ==========================================================================
  * Critical section — SPI mutex (called by the real driver as decamutexon/off)
+ *
+ * The driver expects decamutexon() to return the IRQ state and
+ * decamutexoff() to receive it.  Our port layer handles PRIMASK save/
+ * restore internally via nesting counters, so we pass a dummy value.
  * ========================================================================== */
 
-int decamutexon(void)
+decaIrqStatus_t decamutexon(void)
 {
     dw3000_enter_critical();
-    return 0;
+    return (decaIrqStatus_t)0;
 }
 
-void decamutexoff(void)
+void decamutexoff(decaIrqStatus_t s)
 {
+    (void)s;
     dw3000_leave_critical();
 }
 
