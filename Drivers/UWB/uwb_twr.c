@@ -428,7 +428,7 @@ bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
         }
         /* Verify source address (bytes 7-8, little-endian) */
         {
-            uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            uint16_t src = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
             if (src != tag_active_anchor_addr) {
                 return false;
             }
@@ -452,7 +452,7 @@ bool tag_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
         }
         /* Verify source address (bytes 7-8, little-endian) */
         {
-            uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            uint16_t src = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
             if (src != tag_active_anchor_addr) {
                 return false;
             }
@@ -680,7 +680,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
         if (func == FC_POLL && validate_frame(rx_buf, rx_len, FC_POLL)) {
             anc_poll_rx_ts = dwt_readrxtimestamplo32();
             /* Save tag address and sequence for Final verification */
-            anc_tag_addr     = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+            anc_tag_addr     = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
             anc_expected_seq = rx_buf[2];
             anc_state      = ANC_SEND_RESP;
             anc_last_state = ANC_RX_WAIT;
@@ -691,7 +691,7 @@ bool anchor_twr_rx_handler(const uint8_t *rx_buf, uint16_t rx_len)
                    && validate_frame(rx_buf, rx_len, FC_FINAL)) {
             /* Verify source address matches the tag that sent Poll */
             {
-                uint16_t src = (uint16_t)rx_buf[7] | ((uint16_t)rx_buf[8] << 8);
+                uint16_t src = (uint16_t)(rx_buf[7] | (rx_buf[8] << 8));
                 if (src != anc_tag_addr) {
                     return false;
                 }

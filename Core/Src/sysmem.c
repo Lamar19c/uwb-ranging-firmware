@@ -23,6 +23,11 @@
 /* Includes */
 #include <errno.h>
 #include <stdint.h>
+#include <stddef.h>
+#include <unistd.h>
+
+/* Forward declaration */
+void *_sbrk(ptrdiff_t incr);
 
 /**
  * Pointer to the current high watermark of the heap usage

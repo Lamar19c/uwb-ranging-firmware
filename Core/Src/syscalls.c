@@ -29,6 +29,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <sys/times.h>
+#include <unistd.h>
 
 
 /* Variables */
@@ -40,8 +41,29 @@ char *__env[1] = { 0 };
 char **environ = __env;
 
 
+/* Forward declarations for newlib syscall stubs */
+void initialise_monitor_handles(void);
+int _getpid(void);
+int _kill(int pid, int sig);
+void _exit(int status);
+int _read(int file, char *ptr, int len);
+int _write(int file, char *ptr, int len);
+int _close(int file);
+int _fstat(int file, struct stat *st);
+int _isatty(int file);
+int _lseek(int file, int ptr, int dir);
+int _open(const char *name, int flags, ...);
+int _wait(int *status);
+int _unlink(const char *name);
+int _times(struct tms *buf);
+int _stat(const char *file, struct stat *st);
+int _link(const char *old, const char *new);
+int _fork(void);
+int _execve(const char *name, char *const *argv, char *const *env);
+
+
 /* Functions */
-void initialise_monitor_handles()
+void initialise_monitor_handles(void)
 {
 }
 
@@ -71,7 +93,7 @@ __attribute__((weak)) int _read(int file, char *ptr, int len)
 
   for (DataIdx = 0; DataIdx < len; DataIdx++)
   {
-    *ptr++ = __io_getchar();
+    *ptr++ = (char)__io_getchar();
   }
 
   return len;
@@ -117,7 +139,7 @@ int _lseek(int file, int ptr, int dir)
   return 0;
 }
 
-int _open(char *path, int flags, ...)
+int _open(const char *path, int flags, ...)
 {
   (void)path;
   (void)flags;
@@ -132,7 +154,7 @@ int _wait(int *status)
   return -1;
 }
 
-int _unlink(char *name)
+int _unlink(const char *name)
 {
   (void)name;
   errno = ENOENT;
@@ -145,14 +167,14 @@ int _times(struct tms *buf)
   return -1;
 }
 
-int _stat(char *file, struct stat *st)
+int _stat(const char *file, struct stat *st)
 {
   (void)file;
   st->st_mode = S_IFCHR;
   return 0;
 }
 
-int _link(char *old, char *new)
+int _link(const char *old, const char *new)
 {
   (void)old;
   (void)new;
@@ -166,7 +188,7 @@ int _fork(void)
   return -1;
 }
 
-int _execve(char *name, char **argv, char **env)
+int _execve(const char *name, char *const *argv, char *const *env)
 {
   (void)name;
   (void)argv;

@@ -1,4 +1,5 @@
 #include "main.h"
+#include "stm32f1xx_it.h"
 #include "../shared/shared_config.h"
 
 extern volatile bool uwb_irq_pending;

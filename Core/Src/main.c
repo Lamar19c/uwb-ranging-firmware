@@ -251,10 +251,12 @@ static void MX_SysTick_Init(void)
  * Redirect printf to USART2 (newlib-nano _write)
  * ========================================================================== */
 
+int _write(int fd, char *ptr, int len);
+
 int _write(int fd, char *ptr, int len)
 {
     (void)fd;
-    HAL_UART_Transmit(&huart2, (uint8_t *)ptr, len, 100);
+    HAL_UART_Transmit(&huart2, (uint8_t *)ptr, (uint16_t)len, 100);
     return len;
 }
 

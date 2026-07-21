@@ -98,6 +98,7 @@ LDFLAGS   = $(CPUFLAGS) $(FPUFLAGS)
 LDFLAGS  += -T$(LDSCRIPT)
 LDFLAGS  += -specs=nano.specs -specs=nosys.specs
 LDFLAGS  += -Wl,--gc-sections
+LDFLAGS  += -Wl,--no-warn-exidx
 LDFLAGS  += -Wl,-Map=$(subst .elf,.map,$(TARGET_ELF))
 LDFLAGS  += -Wl,--print-memory-usage
 LDFLAGS  += -Wl,--start-group -lc -lm -Wl,--end-group
