@@ -22,3 +22,4 @@ Desktop.ini
 
 # Backup files
 *.bak
+Drivers/UWB/qorvo_sdk/

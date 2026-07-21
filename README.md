@@ -1,35 +1,42 @@
-# UWB Ranging Firmware — STM32F103CBT6 + DWM3000
+# UWB Ranging Firmware -- STM32F103CBT6 + DWM3000
 
-NJU 版 UWB 测距固件。标签通过 SPI 直驱 DWM3000 执行 4 帧 DS-TWR，锚点被动应答。
-同一源码树产出两个固件：标签（TAG）和锚点（ANCHOR）。
+NJU UWB ranging firmware. The tag drives DWM3000 over SPI to execute 4-frame DS-TWR; anchors respond passively. One source tree produces two firmware images: TAG and ANCHOR.
 
-## 硬件
+## Hardware
 
-- MCU: STM32F103CBT6 (Cortex-M3, 72MHz, 128KB Flash, 20KB SRAM)
+- MCU: STM32F103CBT6 (Cortex-M3, 72 MHz, 128 KB Flash, 20 KB SRAM)
 - UWB: DWM3000TR13 (Qorvo DW3110) via SPI1
-- 晶振: 8MHz HSE
+- Crystal: 8 MHz HSE
 - EEPROM: AT24C64 (I2C1, 0x50)
-- 调试: ST-Link SWD (PA13/PA14)
+- Debug: ST-Link SWD (PA13/PA14)
 
-## 快速开始
+## Quick Start
 
-### 编译
+### Build
+
 ```bash
-make TAG=y -j4       # 标签固件
-make ANCHOR=y -j4     # 锚点固件
+make TAG=y                     # Real tag firmware
+make ANCHOR=y                  # Real anchor firmware
+make TAG=y UWB_STUB_MODE=1     # Stub tag (no RF, test build)
+make ANCHOR=y UWB_STUB_MODE=1  # Stub anchor (no RF, test build)
+make test                      # Host-based protocol unit tests
 ```
 
-### 烧录
+Shell requirement: Git Bash or MSYS2 (uses `mkdir -p` / `rm -rf`).
+
+### Flash
+
 ```bash
 openocd -f interface/stlink.cfg -f target/stm32f1x.cfg \
   -c "program build/uwb_tag.elf verify reset exit"
 ```
 
-### 串口输出 (标签 USART2, PA2, 115200 8N1)
+### Serial output (TAG USART2, PA2, 115200 8N1)
+
 ```
 === UWB Firmware v1.0 ===
 Role: TAG (M1)
-DWM3000 DEV_ID: 0xDECA3000
+DWM3000 DEV_ID: 0xDECA0302
 DWM3000 configured: CH5
 Tag: Ready
 $DIST,M1,S1,2.47
@@ -38,67 +45,91 @@ $DIST,M1,S3,2.10
 $DIST,M1,S4,4.52
 ```
 
-## 目录结构
+## Directory Structure
 
 ```
 stm32_uwb_ranging/
-├── Core/                  # HAL 初始化 (main.c, main.h)
-├── Drivers/UWB/           # DWM3000 驱动层
-│   ├── dw3000_port.*      # SPI/GPIO/延时/临界区 适配
-│   ├── deca_port.c        # Qorvo 驱动平台桥接
-│   ├── uwb_radio.*        # DWM3000 初始化 & 信道配置
-│   ├── uwb_twr.*          # DS-TWR 状态机 (标签6态 / 锚点3态)
-│   ├── uwb_protocol.h     # 帧格式 & 时间戳编解码
-│   └── dw3000_driver/     # Qorvo DW3xxx 驱动 (stub, 待替换官方SDK)
-├── Application/           # 应用层
-│   ├── led_manager.*      # LED 非阻塞闪烁控制
-│   └── config_store.*     # AT24C64 EEPROM 读写 + CRC32
-├── tag/                   # 标签固件入口
-├── anchor/                # 锚点固件入口
-└── shared/                # 共享配置 (引脚定义, UWB参数)
++-- Core/                  # HAL init (main.c, main.h)
++-- Drivers/UWB/           # DWM3000 driver layer
+|   +-- dw3000_port.*      # SPI/GPIO/delay/critical-section adaptation
+|   +-- deca_port.c        # Qorvo driver platform bridge
+|   +-- uwb_radio.*        # DWM3000 init and channel config
+|   +-- uwb_twr.*          # DS-TWR state machine (tag 6-state / anchor 3-state)
+|   +-- uwb_protocol.h     # Frame format and timestamp codec
+|   +-- dw3000_driver/     # Qorvo DW3xxx driver v08.02.02 (from br101/dw3000-decadriver-source)
++-- Application/           # Application layer
+|   +-- led_manager.*      # LED non-blocking blink control
+|   +-- config_store.*     # AT24C64 EEPROM read/write + CRC32
++-- tag/                   # Tag firmware entry point
++-- anchor/                # Anchor firmware entry point
++-- tests/                 # Host-compiled protocol unit tests
++-- shared/                # Shared config (pin definitions, UWB parameters)
 ```
 
-## 测距协议
+## Ranging Protocol
 
-4 帧 DS-TWR (Double-Sided Two-Way Ranging)，标签计算距离：
+4-frame DS-TWR (Double-Sided Two-Way Ranging); distance computed on the tag:
 
 ```
 Tag                            Anchor
-  │──── Poll (0x21) ──────────→│
-  │←─── Response (0x10) ──────│
-  │──── Final (0x23) ─────────→│  (含标签3个时间戳)
-  │←─── Report (0x24) ────────│  (含锚点3个时间戳)
-  │
-  ├─ 计算 ToF → distance → 输出 $DIST
+  +---- Poll (0x21) ----------+
+  +---- Response (0x10) ------+
+  +---- Final (0x23) ---------+  (carries tag's 3 timestamps)
+  +---- Report (0x24) --------+  (carries anchor's 3 timestamps)
+  |
+  +- compute ToF -> distance -> output $DIST
 ```
 
-## LED 指示
+## LED Indicators
 
-| LED | 标签 | 锚点 |
+| LED | Tag | Anchor |
 |-----|------|------|
-| LED601 (红) | MCU电源 - 常亮 | MCU电源 - 常亮 |
-| LED602 (绿) | 运行 - 500ms心跳 | 运行 - 1s心跳 |
-| LED603 (绿) | UWB通信 - 测距成功闪 | UWB通信 - 应答闪 |
-| LED604 (绿) | 测距状态 - 4锚点完成闪 | 测距状态 - 收到请求闪 |
-| LED605 (红) | UWB电源 - 常亮 | UWB电源 - 常亮 |
+| LED601 (red) | MCU power -- always on | MCU power -- always on |
+| LED602 (green) | Running -- 500 ms heartbeat | Running -- 1 s heartbeat |
+| LED603 (green) | UWB comm -- flash on range success | UWB comm -- flash on response |
+| LED604 (green) | Ranging status -- flash on 4-anchor cycle complete | Ranging status -- flash on request received |
+| LED605 (red) | UWB power -- always on | UWB power -- always on |
 
-## Qorvo 驱动集成
+## Qorvo Driver Integration
 
-当前使用 stub 驱动 (可编译但无实际 RF 功能)。
-集成官方 SDK 步骤：
+The real DW3000 driver is from the third-party distribution at
+[br101/dw3000-decadriver-source](https://github.com/br101/dw3000-decadriver-source),
+version v08.02.02 (dwt_uwb_driver from DW3_QM33_SDK_1.0.2.zip).
 
-1. 替换 `Drivers/UWB/dw3000_driver/` 为官方 `decawave-uwb-dw3000-c`
-2. 更新 Makefile `UWB_SRC` 指向实际源文件
-3. 在 `uwb_radio.c` 中取消注释 `dwt_initialise(DWT_LOADUCODE)` 调用
-4. 无需修改 `deca_port.c` — 已实现正确 SPI 合约
+Files: `deca_device_api.h`, `deca_types.h`, `deca_interface.h`,
+`deca_interface.c`, `deca_rsl.c`, `deca_compat.c`, `dw3000_device.c`,
+`dw3000_deca_regs.h`, `dw3000_deca_vals.h`, `qmath.c`, `qmath.h`.
 
-## 验证步骤
+### Build modes
 
-1. SWD 烧录 + LED心跳
-2. USART2 输出 Boot 消息
-3. EEPROM 读写测试
-4. 读取 DWM3000 DEV_ID (0xDECA3000)
-5. 1对1 测距 (标签 + 1锚点)
-6. 超时恢复测试
-7. 天线延时校准
-8. 4锚点轮询
+| Mode | Command | Description |
+|------|---------|-------------|
+| Real tag | `make TAG=y` | Full Qorvo driver, full RF transmit/receive |
+| Real anchor | `make ANCHOR=y` | Full Qorvo driver, full RF transmit/receive |
+| Stub tag | `make TAG=y UWB_STUB_MODE=1` | No-op stubs, no RF hardware access |
+| Stub anchor | `make ANCHOR=y UWB_STUB_MODE=1` | No-op stubs, no RF hardware access |
+| Host tests | `make test` | Protocol unit tests compiled with gcc on host |
+
+### Local adaptations
+
+- `deca_platform.c/h`: STM32F103 SPI probe interface
+- `deca_stub.c`: No-op stub for stub-mode builds
+- Build integration: Makefile selects real vs stub at compile time via `UWB_STUB_MODE`
+- Callback bridge: `uwb_radio.c` routes `dwt_isr()` callbacks to the TWR state machine
+- Platform layer: `deca_port.c` provides SPI, sleep, reset, wakeup, mutex
+
+### License
+
+- ISC: `Drivers/UWB/dw3000_driver/LICENSE-ISC.txt` (Qorvo driver core)
+- QORVO-2: `Drivers/UWB/dw3000_driver/LICENSES/LicenseRef-QORVO-2.txt` (additional Qorvo terms)
+
+## Verification Steps
+
+1. SWD flash + LED heartbeat
+2. USART2 output Boot message
+3. EEPROM read/write test
+4. Read DWM3000 DEV_ID (0xDECA0302)
+5. 1-on-1 ranging (tag + 1 anchor)
+6. Timeout recovery test
+7. Antenna delay calibration
+8. 4-anchor round-robin
